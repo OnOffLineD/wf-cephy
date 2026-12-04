@@ -780,193 +780,10 @@ class OrdisCompanionApp(QWidget):
             self.tab_stack = QStackedWidget()
             main_layout.addWidget(self.tab_stack)
 
-            # Chat Page (Tab 0)
-            chat_page = QWidget()
-            chat_layout = QVBoxLayout(chat_page)
-            chat_layout.setContentsMargins(0, 0, 0, 0)
-            chat_layout.setSpacing(0)
-
-            # Chat Messages Scroll Area
-            self.scroll_area = QScrollArea()
-            self.scroll_area.setWidgetResizable(True)
-            self.chat_content = QWidget()
-            self.chat_content.setStyleSheet("background: transparent;")
-            self.chat_list_layout = QVBoxLayout(self.chat_content)
-            self.chat_list_layout.addStretch()
-            self.scroll_area.setWidget(self.chat_content)
-
-            # Quick Action Toolbar
-            action_bar = QHBoxLayout()
-            action_bar.setContentsMargins(0, 6, 0, 6)
-            action_bar.setSpacing(6)
-            self.btn_full = HudButton('화면 캡처 [F9]', icon_name='capture', icon_only=True)
-            self.btn_full.clicked.connect(self.capture_fullscreen_and_analyze)
-            self.btn_clip = HudButton('붙여넣기 [Ctrl+V]', icon_name='clipboard', icon_only=True)
-            self.btn_clip.clicked.connect(self.analyze_clipboard)
-            self.btn_refresh = HudButton('실시간 갱신', icon_name='refresh', icon_only=True)
-            self.btn_refresh.clicked.connect(self.refresh_world_events)
-            self.world_events_done_signal.connect(lambda: self.btn_refresh.set_busy(False))
-
-            action_bar.addWidget(self.btn_full)
-            action_bar.addWidget(self.btn_clip)
-            action_bar.addWidget(self.btn_refresh)
-            action_bar.addStretch()
-
-            # Input Area
-            input_bar = QHBoxLayout()
-            self.input_edit = QLineEdit()
-            self.input_edit.setPlaceholderText("오디스에게 말을 걸거나 질문해 보세요... ('야 피곤해', '오버가드 약점')")
-            self.input_edit.returnPressed.connect(self.send_user_message)
-            self.input_edit.installEventFilter(self)
-            self.btn_send = HudButton('전송', icon_name='send', icon_only=False)
-            self.btn_send.clicked.connect(self.send_user_message)
-            input_bar.addWidget(self.input_edit)
-            input_bar.addWidget(self.btn_send)
-
-            chat_layout.addWidget(self.scroll_area)
-            chat_layout.addLayout(action_bar)
-            chat_layout.addLayout(input_bar)
-
-            self.tab_stack.addWidget(chat_page)
-
-            # Todo Page (Tab 1)
-            todo_page = QWidget()
-            todo_layout = QVBoxLayout(todo_page)
-            todo_layout.setContentsMargins(0, 0, 0, 0)
-            todo_layout.setSpacing(0)
-
-            # Auto-todo detection toggle
-            self.cb_auto_detect = QCheckBox("대화 중 숙제 자동 감지")
-            self.cb_auto_detect.setChecked(True)
-            self.cb_auto_detect.stateChanged.connect(lambda s: setattr(self, 'auto_todo_enabled', bool(s)))
-            todo_layout.addWidget(self.cb_auto_detect)
-
-            # Checklist Scroll
-            self.todo_scroll = QScrollArea()
-            self.todo_scroll.setWidgetResizable(True)
-            self.todo_content = QWidget()
-            self.todo_content.setStyleSheet("background: transparent;")
-            self.todo_layout = QVBoxLayout(self.todo_content)
-            self.todo_layout.setContentsMargins(0, 0, 0, 0)
-            self.todo_scroll.setWidget(self.todo_content)
-            todo_layout.addWidget(self.todo_scroll)
-
-            # Add custom task input
-            add_box = QHBoxLayout()
-            self.custom_todo_edit = QLineEdit()
-            self.custom_todo_edit.setPlaceholderText("새 숙제 입력...")
-            self.custom_todo_edit.returnPressed.connect(self.add_custom_task)
-            btn_add = QPushButton("+")
-            btn_add.setFixedWidth(30)
-            btn_add.clicked.connect(self.add_custom_task)
-            add_box.addWidget(self.custom_todo_edit)
-            add_box.addWidget(btn_add)
-            todo_layout.addLayout(add_box)
-
-            self.tab_stack.addWidget(todo_page)
-
-            # Game Status Page (Tab 2)
-            status_page = QWidget()
-            status_layout = QVBoxLayout(status_page)
-            status_layout.setContentsMargins(4, 4, 4, 4)
-            status_layout.setSpacing(6)
-            status_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-
-            # Top bar header with title and refresh button
-            status_header = QWidget()
-            sh_layout = QHBoxLayout(status_header)
-            sh_layout.setContentsMargins(4, 4, 4, 4)
-            title_lbl = QLabel("성계 실시간 현황")
-            title_lbl.setStyleSheet("color: #00e5ff; font-weight: bold; font-size: 13px;")
-            self.refresh_btn = refresh_btn = HudButton('새로고침', icon_name='refresh', icon_only=True)
-            refresh_btn.clicked.connect(self.refresh_world_events)
-            sh_layout.addWidget(title_lbl)
-            sh_layout.addStretch()
-            sh_layout.addWidget(refresh_btn)
-            status_layout.addWidget(status_header)
-
-            # Scroll Area with Events aligned to top
-            status_scroll = QScrollArea()
-            status_scroll.setWidgetResizable(True)
-            status_scroll.setStyleSheet("background: transparent; border: none;")
-            status_content = QWidget()
-            sc_layout = QVBoxLayout(status_content)
-            sc_layout.setContentsMargins(4, 4, 4, 4)
-            sc_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-
-            self.lbl_events = QLabel("실시간 이벤트 로딩 중...")
-            self.lbl_events.setStyleSheet("""
-                background: #111722;
-                border: 1px solid #1e293b;
-                border-radius: 8px;
-                padding: 10px;
-                font-size: 11px;
-                color: #e2e8f0;
-                line-height: 1.4;
-            """)
-            self.lbl_events.setWordWrap(True)
-            sc_layout.addWidget(self.lbl_events)
-            sc_layout.addStretch()
-            status_scroll.setWidget(status_content)
-            status_layout.addWidget(status_scroll)
-
-            self.tab_stack.addWidget(status_page)
-
-            # Build Vault Page (Tab 3)
-            self.build_page = QWidget()
-            build_layout = QVBoxLayout(self.build_page)
-            build_layout.setContentsMargins(4, 4, 4, 4)
-            build_layout.setSpacing(6)
-            build_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-            bh_layout = QHBoxLayout()
-            build_title = QLabel("저장된 모딩 보관함")
-            build_title.setStyleSheet("color: #00e5ff; font-weight: bold; font-size: 13px;")
-            self.build_combo = QComboBox()
-            self.build_combo.currentIndexChanged.connect(self._show_selected_build)
-            self.build_refresh_btn = HudButton('새로고침', icon_name='refresh', icon_only=True)
-            self.build_refresh_btn.clicked.connect(self.refresh_build_page)
-            bh_layout.addWidget(build_title)
-            bh_layout.addWidget(self.build_combo, 1)
-            bh_layout.addWidget(self.build_refresh_btn)
-            build_layout.addLayout(bh_layout)
-
-            self.build_empty_label = QLabel("저장된 모딩이 없습니다. F9 화면 캡처 또는 클립보드로 모딩을 스캔하면 자동으로 보관됩니다.")
-            self.build_empty_label.setWordWrap(True)
-            self.build_empty_label.setStyleSheet("color: #94a3b8; font-size: 11px; padding: 20px;")
-            build_layout.addWidget(self.build_empty_label)
-
-            self.build_card = QWidget()
-            card_layout = QVBoxLayout(self.build_card)
-            card_layout.setContentsMargins(0, 0, 0, 0)
-            self.build_grid = QGridLayout()
-            self.build_grid.setSpacing(4)
-            self.build_slot_labels = []
-            slot_style = "background: #111722; border: 1px solid #1e293b; border-radius: 6px; padding: 4px; font-size: 10px; color: #e2e8f0;"
-            for i in range(8):
-                lbl = QLabel(f"#{i + 1}\n(빈 슬롯)")
-                lbl.setWordWrap(True)
-                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                lbl.setMinimumHeight(54)
-                lbl.setStyleSheet(slot_style)
-                self.build_grid.addWidget(lbl, i // 4, i % 4)
-                self.build_slot_labels.append(lbl)
-            card_layout.addLayout(self.build_grid)
-            self.build_stats_label = QLabel("")
-            self.build_stats_label.setWordWrap(True)
-            self.build_stats_label.setStyleSheet(slot_style + " font-size: 11px; padding: 8px;")
-            card_layout.addWidget(self.build_stats_label)
-            btn_row = QHBoxLayout()
-            self.build_analyze_btn = QPushButton("📊 데미지 분석")
-            self.build_analyze_btn.clicked.connect(self._analyze_selected_build)
-            self.build_edit_btn = QPushButton("✏️ 슬롯 수정")
-            self.build_edit_btn.clicked.connect(self._edit_selected_build)
-            self.build_delete_btn = QPushButton("🗑️ 빌드 삭제")
-            self.build_delete_btn.clicked.connect(self._delete_selected_build)
-            for btn in (self.build_analyze_btn, self.build_edit_btn, self.build_delete_btn):
-                btn_row.addWidget(btn)
-            card_layout.addLayout(btn_row)
-            build_layout.addWidget(self.build_card)
-            self.tab_stack.addWidget(self.build_page)
+            self.tab_stack.addWidget(self._build_chat_page())
+            self.tab_stack.addWidget(self._build_todo_page())
+            self.tab_stack.addWidget(self._build_status_page())
+            self.tab_stack.addWidget(self._build_build_page())
             self.refresh_build_page()
 
             # Set initial tab
@@ -987,6 +804,195 @@ class OrdisCompanionApp(QWidget):
             self.world_timer = QTimer(self)
             self.world_timer.timeout.connect(self._refresh_world_events_if_visible)
             self.world_timer.start(60000)
+
+    def _build_chat_page(self) -> QWidget:
+        """Tab 0: chat messages, quick actions and the input row."""
+        chat_page = QWidget()
+        chat_layout = QVBoxLayout(chat_page)
+        chat_layout.setContentsMargins(0, 0, 0, 0)
+        chat_layout.setSpacing(0)
+
+        # Chat Messages Scroll Area
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.chat_content = QWidget()
+        self.chat_content.setStyleSheet("background: transparent;")
+        self.chat_list_layout = QVBoxLayout(self.chat_content)
+        self.chat_list_layout.addStretch()
+        self.scroll_area.setWidget(self.chat_content)
+
+        # Quick Action Toolbar
+        action_bar = QHBoxLayout()
+        action_bar.setContentsMargins(0, 6, 0, 6)
+        action_bar.setSpacing(6)
+        self.btn_full = HudButton('화면 캡처 [F9]', icon_name='capture', icon_only=True)
+        self.btn_full.clicked.connect(self.capture_fullscreen_and_analyze)
+        self.btn_clip = HudButton('붙여넣기 [Ctrl+V]', icon_name='clipboard', icon_only=True)
+        self.btn_clip.clicked.connect(self.analyze_clipboard)
+        self.btn_refresh = HudButton('실시간 갱신', icon_name='refresh', icon_only=True)
+        self.btn_refresh.clicked.connect(self.refresh_world_events)
+        self.world_events_done_signal.connect(lambda: self.btn_refresh.set_busy(False))
+
+        action_bar.addWidget(self.btn_full)
+        action_bar.addWidget(self.btn_clip)
+        action_bar.addWidget(self.btn_refresh)
+        action_bar.addStretch()
+
+        # Input Area
+        input_bar = QHBoxLayout()
+        self.input_edit = QLineEdit()
+        self.input_edit.setPlaceholderText("오디스에게 말을 걸거나 질문해 보세요... ('야 피곤해', '오버가드 약점')")
+        self.input_edit.returnPressed.connect(self.send_user_message)
+        self.input_edit.installEventFilter(self)
+        self.btn_send = HudButton('전송', icon_name='send', icon_only=False)
+        self.btn_send.clicked.connect(self.send_user_message)
+        input_bar.addWidget(self.input_edit)
+        input_bar.addWidget(self.btn_send)
+
+        chat_layout.addWidget(self.scroll_area)
+        chat_layout.addLayout(action_bar)
+        chat_layout.addLayout(input_bar)
+        return chat_page
+
+    def _build_todo_page(self) -> QWidget:
+        """Tab 1: daily/weekly checklist with auto-detection toggle and custom tasks."""
+        todo_page = QWidget()
+        todo_layout = QVBoxLayout(todo_page)
+        todo_layout.setContentsMargins(0, 0, 0, 0)
+        todo_layout.setSpacing(0)
+
+        # Auto-todo detection toggle
+        self.cb_auto_detect = QCheckBox("대화 중 숙제 자동 감지")
+        self.cb_auto_detect.setChecked(True)
+        self.cb_auto_detect.stateChanged.connect(lambda s: setattr(self, 'auto_todo_enabled', bool(s)))
+        todo_layout.addWidget(self.cb_auto_detect)
+
+        # Checklist Scroll
+        self.todo_scroll = QScrollArea()
+        self.todo_scroll.setWidgetResizable(True)
+        self.todo_content = QWidget()
+        self.todo_content.setStyleSheet("background: transparent;")
+        self.todo_layout = QVBoxLayout(self.todo_content)
+        self.todo_layout.setContentsMargins(0, 0, 0, 0)
+        self.todo_scroll.setWidget(self.todo_content)
+        todo_layout.addWidget(self.todo_scroll)
+
+        # Add custom task input
+        add_box = QHBoxLayout()
+        self.custom_todo_edit = QLineEdit()
+        self.custom_todo_edit.setPlaceholderText("새 숙제 입력...")
+        self.custom_todo_edit.returnPressed.connect(self.add_custom_task)
+        btn_add = QPushButton("+")
+        btn_add.setFixedWidth(30)
+        btn_add.clicked.connect(self.add_custom_task)
+        add_box.addWidget(self.custom_todo_edit)
+        add_box.addWidget(btn_add)
+        todo_layout.addLayout(add_box)
+        return todo_page
+
+    def _build_status_page(self) -> QWidget:
+        """Tab 2: live game status (world events) with a refresh button."""
+        status_page = QWidget()
+        status_layout = QVBoxLayout(status_page)
+        status_layout.setContentsMargins(4, 4, 4, 4)
+        status_layout.setSpacing(6)
+        status_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        # Top bar header with title and refresh button
+        status_header = QWidget()
+        sh_layout = QHBoxLayout(status_header)
+        sh_layout.setContentsMargins(4, 4, 4, 4)
+        title_lbl = QLabel("성계 실시간 현황")
+        title_lbl.setStyleSheet("color: #00e5ff; font-weight: bold; font-size: 13px;")
+        self.refresh_btn = refresh_btn = HudButton('새로고침', icon_name='refresh', icon_only=True)
+        refresh_btn.clicked.connect(self.refresh_world_events)
+        sh_layout.addWidget(title_lbl)
+        sh_layout.addStretch()
+        sh_layout.addWidget(refresh_btn)
+        status_layout.addWidget(status_header)
+
+        # Scroll Area with Events aligned to top
+        status_scroll = QScrollArea()
+        status_scroll.setWidgetResizable(True)
+        status_scroll.setStyleSheet("background: transparent; border: none;")
+        status_content = QWidget()
+        sc_layout = QVBoxLayout(status_content)
+        sc_layout.setContentsMargins(4, 4, 4, 4)
+        sc_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        self.lbl_events = QLabel("실시간 이벤트 로딩 중...")
+        self.lbl_events.setStyleSheet("""
+                background: #111722;
+                border: 1px solid #1e293b;
+                border-radius: 8px;
+                padding: 10px;
+                font-size: 11px;
+                color: #e2e8f0;
+                line-height: 1.4;
+            """)
+        self.lbl_events.setWordWrap(True)
+        sc_layout.addWidget(self.lbl_events)
+        sc_layout.addStretch()
+        status_scroll.setWidget(status_content)
+        status_layout.addWidget(status_scroll)
+        return status_page
+
+    def _build_build_page(self) -> QWidget:
+        """Tab 3: saved builds vault."""
+        self.build_page = QWidget()
+        build_layout = QVBoxLayout(self.build_page)
+        build_layout.setContentsMargins(4, 4, 4, 4)
+        build_layout.setSpacing(6)
+        build_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        bh_layout = QHBoxLayout()
+        build_title = QLabel("저장된 모딩 보관함")
+        build_title.setStyleSheet("color: #00e5ff; font-weight: bold; font-size: 13px;")
+        self.build_combo = QComboBox()
+        self.build_combo.currentIndexChanged.connect(self._show_selected_build)
+        self.build_refresh_btn = HudButton('새로고침', icon_name='refresh', icon_only=True)
+        self.build_refresh_btn.clicked.connect(self.refresh_build_page)
+        bh_layout.addWidget(build_title)
+        bh_layout.addWidget(self.build_combo, 1)
+        bh_layout.addWidget(self.build_refresh_btn)
+        build_layout.addLayout(bh_layout)
+
+        self.build_empty_label = QLabel("저장된 모딩이 없습니다. F9 화면 캡처 또는 클립보드로 모딩을 스캔하면 자동으로 보관됩니다.")
+        self.build_empty_label.setWordWrap(True)
+        self.build_empty_label.setStyleSheet("color: #94a3b8; font-size: 11px; padding: 20px;")
+        build_layout.addWidget(self.build_empty_label)
+
+        self.build_card = QWidget()
+        card_layout = QVBoxLayout(self.build_card)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        self.build_grid = QGridLayout()
+        self.build_grid.setSpacing(4)
+        self.build_slot_labels = []
+        slot_style = "background: #111722; border: 1px solid #1e293b; border-radius: 6px; padding: 4px; font-size: 10px; color: #e2e8f0;"
+        for i in range(8):
+            lbl = QLabel(f"#{i + 1}\n(빈 슬롯)")
+            lbl.setWordWrap(True)
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl.setMinimumHeight(54)
+            lbl.setStyleSheet(slot_style)
+            self.build_grid.addWidget(lbl, i // 4, i % 4)
+            self.build_slot_labels.append(lbl)
+        card_layout.addLayout(self.build_grid)
+        self.build_stats_label = QLabel("")
+        self.build_stats_label.setWordWrap(True)
+        self.build_stats_label.setStyleSheet(slot_style + " font-size: 11px; padding: 8px;")
+        card_layout.addWidget(self.build_stats_label)
+        btn_row = QHBoxLayout()
+        self.build_analyze_btn = QPushButton("📊 데미지 분석")
+        self.build_analyze_btn.clicked.connect(self._analyze_selected_build)
+        self.build_edit_btn = QPushButton("✏️ 슬롯 수정")
+        self.build_edit_btn.clicked.connect(self._edit_selected_build)
+        self.build_delete_btn = QPushButton("🗑️ 빌드 삭제")
+        self.build_delete_btn.clicked.connect(self._delete_selected_build)
+        for btn in (self.build_analyze_btn, self.build_edit_btn, self.build_delete_btn):
+            btn_row.addWidget(btn)
+        card_layout.addLayout(btn_row)
+        build_layout.addWidget(self.build_card)
+        return self.build_page
 
     def _refresh_world_events_if_visible(self):
         if self.isVisible() and self.tab_stack.currentIndex() == 2:
