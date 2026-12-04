@@ -498,6 +498,8 @@ class OrdisCompanionApp(QWidget):
     world_events_done_signal = pyqtSignal()
     pet_update_signal = pyqtSignal(str, int, object, object, int)
     checklist_changed_signal = pyqtSignal()
+    # A build saved from chat; the vault tab may only be refreshed on the UI thread.
+    build_saved_signal = pyqtSignal()
     thinking_done_signal = pyqtSignal(int)
 
     def __init__(self):
@@ -532,6 +534,7 @@ class OrdisCompanionApp(QWidget):
         self._restore_saved_position()
         self.chat_reply_signal.connect(self.add_chat_bubble)
         self.checklist_changed_signal.connect(self.refresh_checklist_ui)
+        self.build_saved_signal.connect(self.refresh_build_page)
         self.world_events_signal.connect(self.lbl_events.setText)
         self.pet_update_signal.connect(self._apply_pet_update)
         self.thinking_done_signal.connect(self._finish_thinking)
@@ -1113,6 +1116,12 @@ class OrdisCompanionApp(QWidget):
                     action_obj = self._todo_confirm_action(res)
                 if res.get('type') == 'BUILD_DELETE_CONFIRM':
                     action_obj = {'buttons': [('🗑️ 삭제', lambda w=res['weapon']: self._delete_build(w), True)]}
+                if res.get('type') == 'BUILD_DRAFT':
+                    action_obj = {'buttons': [('💾 이 빌드 저장', lambda: self._weapon_chat_button('save_focus'), True)]}
+                if res.get('type') == 'BUILD_WHATIF':
+                    action_obj = {'buttons': [('✅ 이 구성 적용', lambda: self._weapon_chat_button('apply_pending'), True)]}
+                if res.get('type') == 'BUILD_SAVED':
+                    self.build_saved_signal.emit()
                 if res.get('type') == 'RIVEN_CLARIFIED':
                     self._set_pending_review(None)
                     bd = res.get('data', {}).get('calculation_breakdown')
@@ -1125,6 +1134,15 @@ class OrdisCompanionApp(QWidget):
                 self.thinking_done_signal.emit(token)
 
         threading.Thread(target=get_response, daemon=True).start()
+
+    def _weapon_chat_button(self, step: str):
+        """Save or apply buttons under a weapon-talk reply. Runs on the UI thread."""
+        with self._diagnoser_lock:
+            res = getattr(self.orchestrator.weapon_chat, step)()
+        if res.get('type') == 'BUILD_SAVED':
+            self.refresh_build_page()
+        action = {'buttons': [('💾 이 빌드 저장', lambda: self._weapon_chat_button('save_focus'), True)]} if res.get('type') == 'BUILD_DRAFT' else None
+        self.add_chat_bubble('세팔론 오디스', res.get('report', ''), is_user=False, action_todo=action)
 
     def _todo_confirm_action(self, res):
         if res.get('tool') == 'delete_todo':
@@ -1285,6 +1303,9 @@ class OrdisCompanionApp(QWidget):
         build = self.diagnoser.save_scanned_build(res)
         if build:
             self.refresh_build_page()
+            # "이 빌드 어때?" right after a scan is about this weapon.
+            if hasattr(self.orchestrator, 'focus_weapon_build'):
+                self.orchestrator.focus_weapon_build(build)
             weapon = res['w_meta'].get('kr_name') or res['w_meta']['name']
             return f"💾 {weapon} 빌드를 저장했습니다." + (" 입력하신 리벤 옵션도 함께 저장했습니다." if build.get('riven') else "")
         return "ℹ️ 무기를 확인하지 못해 빌드를 저장하지 않았습니다. 무기 이름을 알려 주시면 저장할 수 있습니다."
