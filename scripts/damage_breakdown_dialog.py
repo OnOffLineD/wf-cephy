@@ -1177,7 +1177,31 @@ class DamageBreakdownDialog(FramelessDialog):
         tab_widget.addTab(self._scroll_page(self._build_simulator_page()), "전투 시뮬레이터")
         tab_widget.addTab(self._scroll_page(self._build_visual_page()), "비주얼 2x4 · 성향 레이더")
 
-        # Tab 3: calculation steps (HTML) + mod contribution table
+        tab_widget.addTab(self._scroll_page(self._build_steps_page()), "상세 수식 (Calculation Steps)")
+
+        # Buttons
+        button_layout = QHBoxLayout()
+        copy_button = QPushButton("Copy to Clipboard")
+        copy_button.setObjectName("breakdownCopyBtn")
+        copy_button.setStyleSheet(BREAKDOWN_BUTTON_STYLE)
+        copy_button.clicked.connect(self.copy_to_clipboard)
+        button_layout.addWidget(copy_button)
+
+        close_button = QPushButton("Close")
+        close_button.setObjectName("breakdownCloseBtn")
+        close_button.setStyleSheet(BREAKDOWN_BUTTON_STYLE)
+        close_button.clicked.connect(self.close)
+        button_layout.addWidget(close_button)
+        self.copy_button = copy_button
+        self.close_button = close_button
+
+        layout.addLayout(button_layout)
+        self.setLayout(layout)
+        self.test_summary_label.setText(self.test_result["summary"])
+        self.refresh_dashboard()
+
+    def _build_steps_page(self) -> QWidget:
+        """Tab 3: calculation steps (HTML) and the per-mod contribution table."""
         steps_page = QWidget()
         steps_layout = QVBoxLayout(steps_page)
         steps_layout.setContentsMargins(4, 4, 4, 4)
@@ -1233,28 +1257,7 @@ class DamageBreakdownDialog(FramelessDialog):
         self.table_widget.setHorizontalHeaderLabels(["모드명", "피해", "멀티샷", "속성", "치확", "치피", "연사/공속", "비고"])
         self.populate_table()
         steps_layout.addWidget(self.table_widget, 2)
-        tab_widget.addTab(self._scroll_page(steps_page), "상세 수식 (Calculation Steps)")
-
-        # Buttons
-        button_layout = QHBoxLayout()
-        copy_button = QPushButton("Copy to Clipboard")
-        copy_button.setObjectName("breakdownCopyBtn")
-        copy_button.setStyleSheet(BREAKDOWN_BUTTON_STYLE)
-        copy_button.clicked.connect(self.copy_to_clipboard)
-        button_layout.addWidget(copy_button)
-
-        close_button = QPushButton("Close")
-        close_button.setObjectName("breakdownCloseBtn")
-        close_button.setStyleSheet(BREAKDOWN_BUTTON_STYLE)
-        close_button.clicked.connect(self.close)
-        button_layout.addWidget(close_button)
-        self.copy_button = copy_button
-        self.close_button = close_button
-
-        layout.addLayout(button_layout)
-        self.setLayout(layout)
-        self.test_summary_label.setText(self.test_result["summary"])
-        self.refresh_dashboard()
+        return steps_page
 
     def _sync_test_controls_visibility(self):
         """Show melee combo/Gladiator only on Melee, and sniper multiplier only on Snipers."""
