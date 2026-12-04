@@ -27,6 +27,7 @@ except ImportError:
 
 from scripts.wf_data_indexer import WFDataIndexer
 from scripts.jamo_matcher import match_mods_jamo
+from scripts.slot_matcher import SlotCandidates, match_slot
 from scripts.build_store import BuildStore, GRID_SLOTS, RIVEN_MOD, canonical_slot, is_riven_name, slot_order
 from scripts.riven_reroll_reader import STAT_DISPLAY, looks_like_reroll_screen, parse_stat_line, read_reroll_screen
 from scripts.innate_traits import BONUS_ELEMENTS, BONUS_MAX, BONUS_MIN, bonus_in, is_adversary, parse_bonus_answer, set_bonus
@@ -329,7 +330,7 @@ class ScreenModAnalyzer:
             if not w_meta:
                 from scripts.jamo_matcher import CATEGORY_MAPPING, decompose_hangul
                 from rapidfuzz import fuzz
-                all_cands = []
+                all_cands = SlotCandidates()
                 seen_c = set()
                 for k, mod in self.indexer.mods_index.items():
                     m_n = mod.get("name")
@@ -1786,154 +1787,10 @@ class ScreenModAnalyzer:
             if kr:
                 candidates.append((decompose_hangul(kr.replace(" ", "")), kr, mod))
             candidates.append((decompose_hangul(name.lower().replace(" ", "")), name, mod))
-        return candidates
+        return SlotCandidates(candidates)
 
     def _match_single_slot(self, s_text: str, candidates: List[Any], return_all: bool = False) -> Any:
-        from scripts.jamo_matcher import decompose_hangul
-        from rapidfuzz import fuzz
-
-        # Each OCR pass is a variant, and so is each of its lines: a mod name is often clean on one line next to noise.
-        raw_variants = []
-        for chunk in s_text.split('|||'):
-            lines = [l for l in chunk.splitlines() if l.strip()]
-            if lines:
-                raw_variants.append(' '.join(lines))
-            if len(lines) > 1:
-                raw_variants.extend(lines)
-        q_jamos = []
-        for v in raw_variants:
-            # OCR reads the syllable 이 as 0 next to Hangul (드라0브, 나0 즈드).
-            cleaned = re.sub(r'(?<=[가-힣])0+', '이', v)
-            cleaned = re.sub(r'[^가-힣a-zA-Z\s]', ' ', cleaned)
-            cleaned = re.sub(r'(?<![a-zA-Z])[a-zA-Z]{1,2}(?![a-zA-Z])', ' ', cleaned)
-            jamo = decompose_hangul(cleaned.lower().replace(' ', '').replace('\t', ''))
-            if jamo and jamo not in q_jamos:
-                q_jamos.append(jamo)
-
-        if not q_jamos:
-            return [] if return_all else (None, 0.0)
-
-        def partial_weight(cand_len: int, q_len: int) -> float:
-            # A short name fully inside long noisy text proves little, so partial matches need real coverage.
-            return min(1.0, 0.55 + 0.75 * cand_len / max(q_len, 1))
-
-        prefixes = ('갈바나이즈드 ', '프라임드 ', '프라이머리 ', '세컨더리 ', '아말감 ', '새크리피셜 ', '움브랄 ', 'galvanized ', 'primed ', 'primary ', 'secondary ', 'amalgam ', 'sacrificial ', 'umbral ')
-        best_mod = None
-        best_score = 0.0
-        matches = []
-
-        s_low = s_text.lower()
-        has_primed = any(k in s_low for k in ['프라임', '라임드', '임드', '표라임', '프래임', 'primed'])
-        has_galv = any(k in s_low for k in ['갈바', '바나', '이즈드', '길바', 'galv'])
-        has_amalgam = ('아말' in s_low or 'amalgam' in s_low)
-        has_sacrificial = any(k in s_low for k in ['새크', '재크', '세크', '사크', '크리피', '리피셜', '리피설', 'sacrific'])
-
-        # Faction detection in slot text
-        has_infested = any(k in s_low for k in ['인페', '페스', '스티드', '감염', 'infested'])
-        has_corpus = any(k in s_low for k in ['코퍼', '퍼스', 'corpus'])
-        has_grineer = any(k in s_low for k in ['그리', '니어', 'grineer'])
-        has_corrupted = any(k in s_low for k in ['커럽', '오로', 'corrupted'])
-
-        for cand_jamo, cand_display, mod in candidates:
-            # Skip PvP / Conclave mods
-            if mod.get('is_pvp') or 'pvpmods' in str(mod.get('uniqueName', '')).lower() or mod.get('conclave'):
-                continue
-
-            disp_low = cand_display.lower()
-            is_prefixed = disp_low.startswith(prefixes) and (' ' in disp_low)
-            suffix_jamo = decompose_hangul(disp_low.split(' ', 1)[1].replace(' ', '')) if is_prefixed else ''
-            cand_score = 0.0
-
-            prefix_ok = True
-            if is_prefixed:
-                if disp_low.startswith(('프라임드 ', 'primed ')):
-                    prefix_ok = has_primed
-                elif disp_low.startswith(('갈바나이즈드 ', 'galvanized ')):
-                    prefix_ok = has_galv
-                elif disp_low.startswith(('아말감 ', 'amalgam ')):
-                    prefix_ok = has_amalgam
-                elif disp_low.startswith(('새크리피셜 ', 'sacrificial ')):
-                    prefix_ok = has_sacrificial
-
-            # Faction Mod Disambiguation (Cleanse, Bane, Expel, Smite)
-            is_faction_mod = any(disp_low.startswith(fp) for fp in ['클렌즈 ', 'cleanse ', '베인 ', 'bane ', '익스펠 ', 'expel ', '스마이트 ', 'smite '])
-            if is_faction_mod:
-                mod_faction = None
-                if any(w in disp_low for w in ['인페스티드', 'infested']):
-                    mod_faction = 'infested'
-                elif any(w in disp_low for w in ['코퍼스', 'corpus']):
-                    mod_faction = 'corpus'
-                elif any(w in disp_low for w in ['그리니어', 'grineer']):
-                    mod_faction = 'grineer'
-                elif any(w in disp_low for w in ['커럽티드', '오로킨', 'corrupted']):
-                    mod_faction = 'corrupted'
-
-                # If text has a specific faction keyword, drop mismatched faction mods
-                if has_infested and mod_faction and mod_faction != 'infested':
-                    continue
-                if has_corpus and mod_faction and mod_faction != 'corpus':
-                    continue
-                if has_grineer and mod_faction and mod_faction != 'grineer':
-                    continue
-                if has_corrupted and mod_faction and mod_faction != 'corrupted':
-                    continue
-
-            variant_scores = []
-            for q_j in q_jamos:
-                r = fuzz.ratio(q_j, cand_jamo)
-                if len(q_j) < 6:
-                    variant_scores.append(r)
-                    continue
-                pr = fuzz.partial_ratio(q_j, cand_jamo) * partial_weight(len(cand_jamo), len(q_j))
-
-                if suffix_jamo:
-                    suf_pr = fuzz.partial_ratio(q_j, suffix_jamo) * partial_weight(len(suffix_jamo), len(q_j))
-                    suf_r = fuzz.ratio(q_j, suffix_jamo)
-                    s_val = max(r, pr * 0.90) * 0.40 + max(suf_r, suf_pr) * 0.60
-                else:
-                    s_val = max(r, pr * 0.90)
-
-                variant_scores.append(s_val)
-
-            # Agreement across OCR passes beats one lucky pass.
-            variant_scores.sort(reverse=True)
-            top_scores = variant_scores[:3]
-            cand_score = variant_scores[0] * 0.7 + (sum(top_scores) / len(top_scores)) * 0.3
-            if suffix_jamo:
-                # Mods sharing a prefix are only told apart by the rest of the name.
-                cand_score += (max(fuzz.ratio(q_j, suffix_jamo) for q_j in q_jamos) - 50.0) * 0.2
-
-            if is_prefixed:
-                if not prefix_ok:
-                    cand_score -= 22.0
-                elif prefix_ok and cand_score > 0:
-                    cand_score += 8.0
-            elif (has_primed or has_galv or has_amalgam or has_sacrificial) and cand_score > 0:
-                # The slot shows a variant prefix, so the plain mod is less likely.
-                cand_score -= 8.0
-
-            if is_faction_mod:
-                if has_infested and any(w in disp_low for w in ['인페스티드', 'infested']):
-                    cand_score += 15.0
-                elif has_corpus and any(w in disp_low for w in ['코퍼스', 'corpus']):
-                    cand_score += 15.0
-                elif has_grineer and any(w in disp_low for w in ['그리니어', 'grineer']):
-                    cand_score += 15.0
-                elif has_corrupted and any(w in disp_low for w in ['커럽티드', 'corrupted']):
-                    cand_score += 15.0
-
-            if return_all:
-                if cand_score >= 52.0:
-                    matches.append((cand_score, mod))
-            elif cand_score > best_score:
-                best_score = cand_score
-                best_mod = mod
-
-        if return_all:
-            matches.sort(key=lambda x: x[0], reverse=True)
-            return matches
-
-        return best_mod, best_score
+        return match_slot(s_text, candidates, return_all=return_all)
 
     def _parse_panel_value(self, text: str, key: str) -> Optional[float]:
             tokens = re.findall(r'\d[\d.,]*\d|\d', text)
