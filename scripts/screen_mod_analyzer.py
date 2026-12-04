@@ -1,14 +1,17 @@
-import os
-import re
+import asyncio
 import html
 import json
-import asyncio
+import math
+import os
+import re
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple, Union
 from PIL import Image, ImageChops, ImageOps
+from rapidfuzz import fuzz
+
+import numpy as np
 
 try:
-    import numpy as np
     from rapidocr_onnxruntime import RapidOCR
     rapid_ocr_engine = RapidOCR()
 except Exception:
@@ -26,11 +29,43 @@ except ImportError:
     winocr = None
 
 from scripts.wf_data_indexer import WFDataIndexer
-from scripts.jamo_matcher import match_mods_jamo
+from scripts.jamo_matcher import CATEGORY_MAPPING, decompose_hangul, match_mods_jamo
 from scripts.slot_matcher import SlotCandidates, match_slot
 from scripts.build_store import BuildStore, GRID_SLOTS, RIVEN_MOD, canonical_slot, is_riven_name, slot_order
 from scripts.riven_reroll_reader import STAT_DISPLAY, looks_like_reroll_screen, parse_stat_line, read_reroll_screen
-from scripts.innate_traits import BONUS_ELEMENTS, BONUS_MAX, BONUS_MIN, bonus_in, is_adversary, parse_bonus_answer, set_bonus
+from scripts.innate_traits import BONUS_ELEMENTS, BONUS_MAX, BONUS_MIN, bonus_in, get_incarnon_data, is_adversary, parse_bonus_answer, set_bonus
+from scripts.damage_formulas import hm_crit_avg
+from scripts.warframe_damage_engine import WarframeDamageEngine
+
+
+RIVEN_KEYWORDS = ['리벤', 'riven', 'critatak', '크리타탁']
+# Latin syllables riven names are built from (Crita-armatox, Visi-hexatis).
+RIVEN_AFFIXES = ['acri', 'tin', 'tox', 'cron', 'ata', 'mag', 'can', 'con', 'ada', 'pha', 'visi', 'sati', 'gni', 'hexa', 'zore', 'lexi', 'pur', 'feva', 'geli', 'deci', 'dex', 'tenta', 'dra', 'para', 'sci', 'boon', 'crita', 'locti']
+HYPHEN_AFFIX = re.compile(r'[a-zA-Z가-힣]{2,}-[a-zA-Z가-힣]{2,}')
+TWO_STAT_RIVEN = re.compile(r'(?:acri|crita|visi|sati|hexa|deci|igni|geli|toxi|locti|croni|feva|lexi|tenta)[a-z]{2,6}', re.I)
+WEAPON_BEFORE_RIVEN_AFFIX = re.compile(r'([가-힣a-zA-Z0-9]{2,})[\s\-_]+(?:[a-zA-Z가-힣]{2,}-[a-zA-Z가-힣]{2,}|(?:acri|crita|visi|sati|hexa|deci|igni|geli|toxi|locti|croni|feva|lexi|tenta)[a-z]{2,6}|critatak|크리타탁)', re.I)
+# Words a riven name can start with that are not weapons.
+NOT_RIVEN_WEAPONS = ["Riven", "Primed", "Galvanized", "Amalgam", "Pride"]
+HEADER_WEAPON_TITLE = re.compile(r'(?:업그레이드|레이드)\s*[/:\s]\s*([가-힣a-zA-Z0-9\s\-]+?)(?:\s*\[|\s*$|\n)')
+# Weapon class guessed from the mods -> (display name, category, type).
+INFERRED_WEAPON_CLASSES = {
+    "primary": ("인식된 주무기 (소총 규격)", "Primary", "Rifle"),
+    "secondary": ("인식된 보조무기 (권총 규격)", "Secondary", "Pistol"),
+    "melee": ("인식된 근접무기", "Melee", "Melee"),
+    "warframe": ("인식된 워프레임", "Warframe", "Warframe")
+}
+WEAPON_UNREADABLE_MESSAGE = (
+    "**[세팔론 오디스 문의]** 오퍼레이터님! 모딩창 상단의 무기 이름이 잘리거나 흐릿하여 어떤 무기인지 도저히 분간하기 어렵습니다! 😭\n\n"
+    "💬 **혹시 분석하려는 무기의 이름이 무엇인지 알려주시겠습니까?**\n"
+    "무기 이름을 채팅으로 말씀해 주시면 즉시 화력 진단을 재개하겠습니다!\n\n"
+    "⚠️ **재촬영 요청 가이드**:\n"
+    "1. 또는 모딩창 맨 위 좌측의 무기 이름이 포함되도록 다시 캡처해 주셔도 좋습니다.\n"
+    "2. 8개 모드 슬롯이 잘리지 않도록 캡처창을 조절해 주십시오!"
+)
+INFERRED_WEAPON_NOTE = (
+    "💡 **[알림: 무기명 자동 추정]** 상단 무기 이름이 잘려 있어 장착된 모드 구성을 기반으로 기본 규격 화력을 계산했습니다.\n"
+    "채팅으로 정확한 무기 이름(예: '마이터', '소벡', '쿠바 자르')을 입력해 주시면 고유 스펙 및 인카논 특성을 즉시 반영합니다!\n\n"
+)
 
 
 def _same_pixels_as_gray(img_rgb: Image.Image, img_gray: Image.Image, img_contrast: Image.Image) -> bool:
@@ -103,7 +138,6 @@ class ScreenModAnalyzer:
         return {}
 
     def get_incarnon_trait_description(self, weapon_name: str, inc_attack: Optional[Dict[str, Any]] = None) -> str:
-        from scripts.innate_traits import get_incarnon_data
         inc_data = get_incarnon_data(weapon_name)
         if inc_data and inc_data.get("description"):
             return str(inc_data["description"])
@@ -203,13 +237,7 @@ class ScreenModAnalyzer:
     def diagnose_screenshot(self, image_input, forced_weapon_meta=None) -> Dict[str, Any]:
             # A question about the previous scan's bonus no longer applies once a new screen arrives.
             self.pending_bonus = None
-            if isinstance(image_input, str):
-                if os.path.exists(image_input):
-                    img = Image.open(image_input)
-                else:
-                    img = Image.new("RGB", (300, 100), color=(0, 0, 0))
-            else:
-                img = image_input
+            img = self._open_screenshot(image_input)
             w, h = img.size
 
             # Run full-image OCR
@@ -226,83 +254,12 @@ class ScreenModAnalyzer:
                 self.clear_pending_riven()
 
             if self.has_pending_riven() and parsed.get('stats') and not is_full_modding_screen:
-                ctx = self.pending_riven_context
-                w_meta_ctx = ctx["w_meta"]
-                left_stats_ctx = ctx.get("left_stats", {})
-                mod_objs_ctx = ctx.get("mod_objs", [])
-                riven_name_ctx = ctx.get("riven_name", "리벤 모드")
-                riven_stats = parsed.get('stats')
+                return self._finish_pending_riven(parsed.get('stats'), full_text)
 
-                valence_ctx = self._valence_only(left_stats_ctx)
-                with_riven_metrics = self.calculate_comprehensive_metrics(
-                    w_meta_ctx,
-                    left_stats=valence_ctx,
-                    mod_objs=mod_objs_ctx,
-                    riven_stats=riven_stats
-                )
-                base_metrics_ctx = self.calculate_comprehensive_metrics(w_meta_ctx, left_stats=valence_ctx, mod_objs=mod_objs_ctx)
-                report = self.format_riven_comparison_report(
-                    w_meta_ctx,
-                    riven_name_ctx,
-                    riven_stats,
-                    base_metrics_ctx,
-                    with_riven_metrics
-                )
-                calculation_breakdown = self.format_calculation_breakdown(w_meta_ctx, mod_objs_ctx, with_riven_metrics, riven_stats=riven_stats)
-                self.clear_pending_riven()
-                return {
-                    "success": True,
-                    "is_riven_report": True,
-                    "weapon": w_meta_ctx["name"],
-                    "riven_name": riven_name_ctx,
-                    "riven_stats": riven_stats,
-                    "stats": left_stats_ctx,
-                    "metrics": with_riven_metrics,
-                    "base_metrics": base_metrics_ctx,
-                    "message": report,
-                    "calculation_breakdown": calculation_breakdown,
-                    "raw_ocr": full_text
-                }
-
-            # Header OCR for weapon (YOLO exact header crop first)
             w_meta = forced_weapon_meta
             header_text = ""
             if not w_meta:
-                if self.yolo_detector and self.yolo_detector.is_available():
-                    try:
-                        layout = self._yolo_layout(img)
-                        h_box = layout.get("name_header_box")
-                        if h_box:
-                            h_crop = img.crop(h_box)
-                            h_crop = h_crop.resize((h_crop.width * 2, h_crop.height * 2), Image.Resampling.LANCZOS)
-                            header_text = self.ocr_image(h_crop)
-                            m_title = re.search(r'(?:업그레이드|레이드)\s*[/:\s]\s*([가-힣a-zA-Z0-9\s\-]+?)(?:\s*\[|\s*$|\n)', header_text)
-                            if m_title:
-                                cand_w = m_title.group(1).strip().replace('해이트', '헤이트')
-                                w_meta = self.indexer.fuzzy_match_weapon(cand_w)
-                            if not w_meta:
-                                w_meta = self.indexer.fuzzy_match_weapon(header_text)
-                    except Exception:
-                        pass
-
-                if not w_meta:
-                    header = img.crop((0, 0, int(w * 0.65), int(h * 0.22)))
-                    header_text = self.ocr_image(header)
-                    m_title = re.search(r'(?:업그레이드|레이드)\s*[/:\s]\s*([가-힣a-zA-Z0-9\s\-]+?)(?:\s*\[|\s*$|\n)', header_text)
-                    if m_title:
-                        cand_w = m_title.group(1).strip().replace('해이트', '헤이트')
-                        w_meta = self.indexer.fuzzy_match_weapon(cand_w)
-                    if not w_meta:
-                        w_meta = self.indexer.fuzzy_match_weapon(header_text)
-                if not w_meta:
-                    wide_header = img.crop((0, 0, int(w * 0.75), int(h * 0.25)))
-                    wide_text = self.ocr_image(wide_header)
-                    m_title = re.search(r'(?:업그레이드|레이드)\s*[/:\s]\s*([가-힣a-zA-Z0-9\s\-]+?)(?:\s*\[|\s*$|\n)', wide_text)
-                    if m_title:
-                        cand_w = m_title.group(1).strip().replace('해이트', '헤이트')
-                        w_meta = self.indexer.fuzzy_match_weapon(cand_w)
-                    if not w_meta:
-                        w_meta = self.indexer.fuzzy_match_weapon(wide_text)
+                w_meta, header_text = self._weapon_from_header(img)
 
             # 1. winocr slot-by-slot grid crop
             slot_res = self.crop_and_ocr_mod_slots(img, category=w_meta.get("category") if w_meta else None)
@@ -310,82 +267,18 @@ class ScreenModAnalyzer:
 
             # If weapon header was missing, try inferring from slot OCR (Riven prefix, augment, or mod affinity)
             is_weapon_inferred = False
-            riven_affixes = ['acri', 'tin', 'tox', 'cron', 'ata', 'mag', 'can', 'con', 'ada', 'pha', 'visi', 'sati', 'gni', 'hexa', 'zore', 'lexi', 'pur', 'feva', 'geli', 'deci', 'dex', 'tenta', 'dra', 'para', 'sci', 'boon', 'crita', 'locti']
             if not w_meta:
-                for s_name, s_text in slot_results:
-                    if not s_text: continue
-                    has_riven_kw = any(kw in s_text.lower() for kw in ['리벤', 'riven', 'critatak', '크리타탁']) or any(kw in s_text.lower() for kw in riven_affixes)
-                    if not has_riven_kw:
-                        continue
-                    # Check token directly preceding the riven affix or hyphen
-                    m_affix = re.search(r'([가-힣a-zA-Z0-9]{2,})[\s\-_]+(?:[a-zA-Z가-힣]{2,}-[a-zA-Z가-힣]{2,}|(?:acri|crita|visi|sati|hexa|deci|igni|geli|toxi|locti|croni|feva|lexi|tenta)[a-z]{2,6}|critatak|크리타탁)', s_text, re.I)
-                    if m_affix:
-                        target_token = m_affix.group(1)
-                        cand = self.indexer.fuzzy_match_weapon(target_token)
-                        if cand and cand.get("name") not in ["Riven", "Primed", "Galvanized", "Amalgam", "Pride"]:
-                            if cand.get("category") != "Warframe":
-                                w_meta = cand
-                                break
-
+                w_meta = self._weapon_from_riven_name(slot_results)
             if not w_meta:
-                from scripts.jamo_matcher import CATEGORY_MAPPING, decompose_hangul
-                from rapidfuzz import fuzz
-                all_cands = SlotCandidates()
-                seen_c = set()
-                for k, mod in self.indexer.mods_index.items():
-                    m_n = mod.get("name")
-                    if not m_n or m_n in seen_c: continue
-                    seen_c.add(m_n)
-                    kr = mod.get("kr_name", "")
-                    if kr: all_cands.append((decompose_hangul(kr.replace(" ", "")), kr, mod))
-                    all_cands.append((decompose_hangul(m_n.lower().replace(" ", "")), m_n, mod))
-
-                matched_cats = {"primary": 0, "secondary": 0, "melee": 0, "warframe": 0}
-                for s_name, s_text in slot_results:
-                    if not s_text: continue
-                    m_cand, sc = self._match_single_slot(s_text, all_cands)
-                    if m_cand and sc >= 55.0:
-                        m_t = (m_cand.get("type") or "").lower()
-                        for c_key, c_types in CATEGORY_MAPPING.items():
-                            if any(ct in m_t for ct in c_types):
-                                matched_cats[c_key] += 1
-                                break
-
-                best_cat = max(matched_cats, key=matched_cats.get)
-                if matched_cats[best_cat] >= 2:
-                    is_weapon_inferred = True
-                    cat_display = {
-                        "primary": ("인식된 주무기 (소총 규격)", "Primary", "Rifle"),
-                        "secondary": ("인식된 보조무기 (권총 규격)", "Secondary", "Pistol"),
-                        "melee": ("인식된 근접무기", "Melee", "Melee"),
-                        "warframe": ("인식된 워프레임", "Warframe", "Warframe")
-                    }.get(best_cat, ("인식된 무기", "Primary", "Rifle"))
-                    w_meta = {
-                        "name": cat_display[0],
-                        "kr_name": cat_display[0],
-                        "category": cat_display[1],
-                        "type": cat_display[2],
-                        "is_inferred": True,
-                        "crit_chance": 0.20,
-                        "crit_mult": 2.0,
-                        "fire_rate": 10.0,
-                        "status_chance": 0.20,
-                        "total_damage": 100.0
-                    }
+                w_meta = self._weapon_class_from_mods(slot_results)
+                is_weapon_inferred = bool(w_meta)
 
             if not w_meta:
                 self.pending_screenshot = {"img": img, "parsed": parsed, "header_text": header_text}
                 return {
                     "success": False,
                     "needs_clarification": True,
-                    "message": (
-                        "**[세팔론 오디스 문의]** 오퍼레이터님! 모딩창 상단의 무기 이름이 잘리거나 흐릿하여 어떤 무기인지 도저히 분간하기 어렵습니다! 😭\n\n"
-                        "💬 **혹시 분석하려는 무기의 이름이 무엇인지 알려주시겠습니까?**\n"
-                        "무기 이름을 채팅으로 말씀해 주시면 즉시 화력 진단을 재개하겠습니다!\n\n"
-                        "⚠️ **재촬영 요청 가이드**:\n"
-                        "1. 또는 모딩창 맨 위 좌측의 무기 이름이 포함되도록 다시 캡처해 주셔도 좋습니다.\n"
-                        "2. 8개 모드 슬롯이 잘리지 않도록 캡처창을 조절해 주십시오!"
-                    ),
+                    "message": WEAPON_UNREADABLE_MESSAGE,
                     "raw_ocr": header_text
                 }
 
@@ -400,86 +293,8 @@ class ScreenModAnalyzer:
             bonus_note = self._resolve_bonus(w_meta, left_stats)
 
             category = (w_meta.get("category") or "").lower()
-            from scripts.jamo_matcher import CATEGORY_MAPPING, decompose_hangul
-            from rapidfuzz import fuzz
-
-
             # 2. Dedicated slot matching
-            candidates = self._build_slot_candidates(w_meta, category)
-
-            slot_matches = []
-            assigned_slots = {}
-            seen_mod_names = set()
-            riven_name = None
-
-            for slot_idx, (slot_name, s_text) in enumerate(slot_results):
-                w_kr = w_meta.get('kr_name', '').lower()
-                w_en = w_meta.get('name', '').lower()
-                w_kr_base = w_kr.split()[-1] if w_kr else ""
-                w_en_base = w_en.split()[-1] if w_en else ""
-
-                has_hyphen_affix = bool(re.search(r'[a-zA-Z가-힣]{2,}-[a-zA-Z가-힣]{2,}', s_text))
-                has_weapon_name = False
-                if w_kr and w_kr in s_text.lower():
-                    has_weapon_name = True
-                elif w_kr_base and len(w_kr_base) >= 2:
-                    if w_kr_base in s_text.lower() or fuzz.partial_ratio(decompose_hangul(w_kr_base), decompose_hangul(s_text.replace(" ", ""))) >= 75:
-                        has_weapon_name = True
-                if w_en and w_en in s_text.lower():
-                    has_weapon_name = True
-                elif w_en_base and len(w_en_base) >= 3 and w_en_base in s_text.lower():
-                    has_weapon_name = True
-
-                riven_affixes = ['acri', 'tin', 'tox', 'cron', 'ata', 'mag', 'can', 'con', 'ada', 'pha', 'visi', 'sati', 'gni', 'hexa', 'zore', 'lexi', 'pur', 'feva', 'geli', 'deci', 'dex', 'tenta', 'dra', 'para', 'sci', 'boon', 'crita', 'locti']
-                has_two_stat_riven = bool(re.search(r'(?:acri|crita|visi|sati|hexa|deci|igni|geli|toxi|locti|croni|feva|lexi|tenta)[a-z]{2,6}', s_text, re.I))
-                is_riven = (
-                    any(kw in s_text.lower() for kw in ['리벤', 'riven', 'critatak', '크리타탁']) or
-                    (has_hyphen_affix and (has_weapon_name or any(kw in s_text.lower() for kw in riven_affixes))) or
-                    has_two_stat_riven or
-                    (has_weapon_name and any(kw in s_text.lower() for kw in riven_affixes)) or
-                    looks_like_riven_card(s_text)
-                )
-
-                if is_riven:
-                    assigned_slots[slot_idx] = (slot_name, {"name": "Riven Mod", "kr_name": "리벤 모드"}, 100.0)
-                    riven_name = s_text
-                    continue
-
-                slot_cands = self._match_single_slot(s_text, candidates, return_all=True)
-                for score, m_cand in slot_cands:
-                    slot_matches.append((score, slot_idx, slot_name, m_cand))
-
-            slot_matches.sort(key=lambda x: x[0], reverse=True)
-            for score, slot_idx, slot_name, m_obj in slot_matches:
-                if slot_idx in assigned_slots:
-                    continue
-                m_name = m_obj["name"]
-                if m_name in seen_mod_names:
-                    continue
-                if f"Primed {m_name}" in seen_mod_names:
-                    continue
-                if m_name.startswith("Primed ") and m_name.replace("Primed ", "") in seen_mod_names:
-                    base_n = m_name.replace("Primed ", "")
-                    seen_mod_names.discard(base_n)
-                    for k, v in list(assigned_slots.items()):
-                        if v[1]["name"] == base_n:
-                            del assigned_slots[k]
-                seen_mod_names.add(m_name)
-                assigned_slots[slot_idx] = (slot_name, m_obj, score)
-
-            # slot_index keeps top-left to bottom-right order for elemental combination; Exilus is considered after the grid.
-            unique_mod_entries = [dict(assigned_slots[k][1], slot_index=(99 if assigned_slots[k][0] == "Exilus" else k), slot_name=assigned_slots[k][0]) for k in sorted(assigned_slots.keys())]
-
-            # Fallback to general jamo matching if slot extraction yielded fewer than 4 mods
-            if len(unique_mod_entries) < 4 and not slot_res.get("yolo_used", False):
-                jamo_mods = match_mods_jamo(slot_res.get("merged_text", ""), self.indexer.mods_index, category=category, w_meta=w_meta)
-                for m in jamo_mods:
-                    if m["name"] not in seen_mod_names:
-                        seen_mod_names.add(m["name"])
-                        unique_mod_entries.append(m)
-
-            max_slots = 10 if category in ["melee", "warframe"] else 9
-            unique_mod_entries = unique_mod_entries[:max_slots]
+            unique_mod_entries, riven_name = self._assign_slot_mods(slot_res, w_meta, category)
 
             # Format detected mods
             formatted_mods = []
@@ -498,11 +313,8 @@ class ScreenModAnalyzer:
             breakdown_msg = self.format_calculation_breakdown(w_meta, unique_mod_entries, metrics)
 
             card_notes = ""
+            inferred_note = INFERRED_WEAPON_NOTE if is_weapon_inferred else ""
             if is_weapon_inferred:
-                inferred_note = (
-                    "💡 **[알림: 무기명 자동 추정]** 상단 무기 이름이 잘려 있어 장착된 모드 구성을 기반으로 기본 규격 화력을 계산했습니다.\n"
-                    "채팅으로 정확한 무기 이름(예: '마이터', '소벡', '쿠바 자르')을 입력해 주시면 고유 스펙 및 인카논 특성을 즉시 반영합니다!\n\n"
-                )
                 briefing = inferred_note + briefing
                 review_msg = inferred_note + review_msg
                 card_notes += inferred_note
@@ -532,12 +344,232 @@ class ScreenModAnalyzer:
                 result["message"] += bonus_note
                 result["review_message"] += bonus_note
             self._attach_card(result, w_meta, formatted_mods, metrics, card_notes + bonus_note)
-            review_notes = (inferred_note if is_weapon_inferred else "") + bonus_note
+            review_notes = inferred_note + bonus_note
             self._attach_review_card(result, w_meta, unique_mod_entries, formatted_mods, slot_res.get('equipped_slot_count', 0), riven_name, review_notes)
             if bonus_note == self._bonus_question(w_meta):
                 result["needs_bonus_element"] = True
                 self.pending_bonus = result
             return result
+
+    @staticmethod
+    def _open_screenshot(image_input):
+        """A path opens as an image (a missing file as a small black one); an image passes through."""
+        if isinstance(image_input, str):
+            if os.path.exists(image_input):
+                return Image.open(image_input)
+            return Image.new("RGB", (300, 100), color=(0, 0, 0))
+        return image_input
+
+    def _finish_pending_riven(self, riven_stats: Dict[str, float], full_text: str) -> Dict[str, Any]:
+        """The riven card read after a build scan: report the build with and without it."""
+        ctx = self.pending_riven_context
+        w_meta_ctx = ctx["w_meta"]
+        left_stats_ctx = ctx.get("left_stats", {})
+        mod_objs_ctx = ctx.get("mod_objs", [])
+        riven_name_ctx = ctx.get("riven_name", "리벤 모드")
+
+        valence_ctx = self._valence_only(left_stats_ctx)
+        with_riven_metrics = self.calculate_comprehensive_metrics(
+            w_meta_ctx,
+            left_stats=valence_ctx,
+            mod_objs=mod_objs_ctx,
+            riven_stats=riven_stats
+        )
+        base_metrics_ctx = self.calculate_comprehensive_metrics(w_meta_ctx, left_stats=valence_ctx, mod_objs=mod_objs_ctx)
+        report = self.format_riven_comparison_report(
+            w_meta_ctx,
+            riven_name_ctx,
+            riven_stats,
+            base_metrics_ctx,
+            with_riven_metrics
+        )
+        calculation_breakdown = self.format_calculation_breakdown(w_meta_ctx, mod_objs_ctx, with_riven_metrics, riven_stats=riven_stats)
+        self.clear_pending_riven()
+        return {
+            "success": True,
+            "is_riven_report": True,
+            "weapon": w_meta_ctx["name"],
+            "riven_name": riven_name_ctx,
+            "riven_stats": riven_stats,
+            "stats": left_stats_ctx,
+            "metrics": with_riven_metrics,
+            "base_metrics": base_metrics_ctx,
+            "message": report,
+            "calculation_breakdown": calculation_breakdown,
+            "raw_ocr": full_text
+        }
+
+    def _weapon_in_header_text(self, text: str) -> Optional[Dict[str, Any]]:
+        """The weapon after '업그레이드 /' in a header, else the best fuzzy match for the whole text."""
+        w_meta = None
+        m_title = HEADER_WEAPON_TITLE.search(text)
+        if m_title:
+            w_meta = self.indexer.fuzzy_match_weapon(m_title.group(1).strip().replace('해이트', '헤이트'))
+        if not w_meta:
+            w_meta = self.indexer.fuzzy_match_weapon(text)
+        return w_meta
+
+    def _weapon_from_header(self, img) -> Tuple[Optional[Dict[str, Any]], str]:
+        """Reads the weapon name at the top of the modding screen: YOLO's header box, then two fixed crops.
+
+        Returns the weapon (or None) and the header OCR text, which a later clarification keeps.
+        """
+        w, h = img.size
+        w_meta = None
+        header_text = ""
+        if self.yolo_detector and self.yolo_detector.is_available():
+            try:
+                layout = self._yolo_layout(img)
+                h_box = layout.get("name_header_box")
+                if h_box:
+                    h_crop = img.crop(h_box)
+                    h_crop = h_crop.resize((h_crop.width * 2, h_crop.height * 2), Image.Resampling.LANCZOS)
+                    header_text = self.ocr_image(h_crop)
+                    w_meta = self._weapon_in_header_text(header_text)
+            except Exception:
+                pass
+
+        if not w_meta:
+            header_text = self.ocr_image(img.crop((0, 0, int(w * 0.65), int(h * 0.22))))
+            w_meta = self._weapon_in_header_text(header_text)
+        if not w_meta:
+            w_meta = self._weapon_in_header_text(self.ocr_image(img.crop((0, 0, int(w * 0.75), int(h * 0.25)))))
+        return w_meta, header_text
+
+    def _weapon_from_riven_name(self, slot_results: List[Tuple[str, str]]) -> Optional[Dict[str, Any]]:
+        """A riven card is named after its weapon (브래튼 Critatak), so the word before the riven affix names it."""
+        for _, s_text in slot_results:
+            if not s_text:
+                continue
+            s_low = s_text.lower()
+            if not (any(kw in s_low for kw in RIVEN_KEYWORDS) or any(kw in s_low for kw in RIVEN_AFFIXES)):
+                continue
+            m_affix = WEAPON_BEFORE_RIVEN_AFFIX.search(s_text)
+            if m_affix:
+                cand = self.indexer.fuzzy_match_weapon(m_affix.group(1))
+                if cand and cand.get("name") not in NOT_RIVEN_WEAPONS and cand.get("category") != "Warframe":
+                    return cand
+        return None
+
+    def _weapon_class_from_mods(self, slot_results: List[Tuple[str, str]]) -> Optional[Dict[str, Any]]:
+        """With no weapon name at all, guess the weapon class from the mods: two or more of one class decide it."""
+        all_cands = SlotCandidates()
+        seen_c = set()
+        for mod in self.indexer.mods_index.values():
+            m_n = mod.get("name")
+            if not m_n or m_n in seen_c:
+                continue
+            seen_c.add(m_n)
+            kr = mod.get("kr_name", "")
+            if kr:
+                all_cands.append((decompose_hangul(kr.replace(" ", "")), kr, mod))
+            all_cands.append((decompose_hangul(m_n.lower().replace(" ", "")), m_n, mod))
+
+        matched_cats = {"primary": 0, "secondary": 0, "melee": 0, "warframe": 0}
+        for _, s_text in slot_results:
+            if not s_text:
+                continue
+            m_cand, sc = self._match_single_slot(s_text, all_cands)
+            if m_cand and sc >= 55.0:
+                m_t = (m_cand.get("type") or "").lower()
+                for c_key, c_types in CATEGORY_MAPPING.items():
+                    if any(ct in m_t for ct in c_types):
+                        matched_cats[c_key] += 1
+                        break
+
+        best_cat = max(matched_cats, key=matched_cats.get)
+        if matched_cats[best_cat] < 2:
+            return None
+        name, category, w_type = INFERRED_WEAPON_CLASSES.get(best_cat, ("인식된 무기", "Primary", "Rifle"))
+        return {
+            "name": name,
+            "kr_name": name,
+            "category": category,
+            "type": w_type,
+            "is_inferred": True,
+            "crit_chance": 0.20,
+            "crit_mult": 2.0,
+            "fire_rate": 10.0,
+            "status_chance": 0.20,
+            "total_damage": 100.0
+        }
+
+    @staticmethod
+    def _slot_shows_riven(s_text: str, w_meta: Dict[str, Any]) -> bool:
+        w_kr = w_meta.get('kr_name', '').lower()
+        w_en = w_meta.get('name', '').lower()
+        w_kr_base = w_kr.split()[-1] if w_kr else ""
+        w_en_base = w_en.split()[-1] if w_en else ""
+        s_low = s_text.lower()
+
+        has_hyphen_affix = bool(HYPHEN_AFFIX.search(s_text))
+        has_weapon_name = False
+        if w_kr and w_kr in s_low:
+            has_weapon_name = True
+        elif w_kr_base and len(w_kr_base) >= 2:
+            if w_kr_base in s_low or fuzz.partial_ratio(decompose_hangul(w_kr_base), decompose_hangul(s_text.replace(" ", ""))) >= 75:
+                has_weapon_name = True
+        if w_en and w_en in s_low:
+            has_weapon_name = True
+        elif w_en_base and len(w_en_base) >= 3 and w_en_base in s_low:
+            has_weapon_name = True
+
+        has_affix = any(kw in s_low for kw in RIVEN_AFFIXES)
+        return (
+            any(kw in s_low for kw in RIVEN_KEYWORDS) or
+            (has_hyphen_affix and (has_weapon_name or has_affix)) or
+            bool(TWO_STAT_RIVEN.search(s_text)) or
+            (has_weapon_name and has_affix) or
+            looks_like_riven_card(s_text)
+        )
+
+    def _assign_slot_mods(self, slot_res: Dict[str, Any], w_meta: Dict[str, Any], category: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        """Gives each slot its best mod, best scores first, one copy of each mod; returns the mods and the riven slot's text."""
+        candidates = self._build_slot_candidates(w_meta, category)
+        slot_matches = []
+        assigned_slots = {}
+        seen_mod_names = set()
+        riven_name = None
+
+        for slot_idx, (slot_name, s_text) in enumerate(slot_res.get("slot_results", [])):
+            if self._slot_shows_riven(s_text, w_meta):
+                assigned_slots[slot_idx] = (slot_name, {"name": "Riven Mod", "kr_name": "리벤 모드"}, 100.0)
+                riven_name = s_text
+                continue
+            for score, m_cand in self._match_single_slot(s_text, candidates, return_all=True):
+                slot_matches.append((score, slot_idx, slot_name, m_cand))
+
+        slot_matches.sort(key=lambda x: x[0], reverse=True)
+        for score, slot_idx, slot_name, m_obj in slot_matches:
+            if slot_idx in assigned_slots:
+                continue
+            m_name = m_obj["name"]
+            if m_name in seen_mod_names:
+                continue
+            if f"Primed {m_name}" in seen_mod_names:
+                continue
+            if m_name.startswith("Primed ") and m_name.replace("Primed ", "") in seen_mod_names:
+                base_n = m_name.replace("Primed ", "")
+                seen_mod_names.discard(base_n)
+                for k, v in list(assigned_slots.items()):
+                    if v[1]["name"] == base_n:
+                        del assigned_slots[k]
+            seen_mod_names.add(m_name)
+            assigned_slots[slot_idx] = (slot_name, m_obj, score)
+
+        # slot_index keeps top-left to bottom-right order for elemental combination; Exilus is considered after the grid.
+        unique_mod_entries = [dict(assigned_slots[k][1], slot_index=(99 if assigned_slots[k][0] == "Exilus" else k), slot_name=assigned_slots[k][0]) for k in sorted(assigned_slots.keys())]
+
+        # Fallback to general jamo matching if slot extraction yielded fewer than 4 mods
+        if len(unique_mod_entries) < 4 and not slot_res.get("yolo_used", False):
+            jamo_mods = match_mods_jamo(slot_res.get("merged_text", ""), self.indexer.mods_index, category=category, w_meta=w_meta)
+            for m in jamo_mods:
+                if m["name"] not in seen_mod_names:
+                    seen_mod_names.add(m["name"])
+                    unique_mod_entries.append(m)
+
+        max_slots = 10 if category in ["melee", "warframe"] else 9
+        return unique_mod_entries[:max_slots], riven_name
 
     def _resolve_bonus(self, w_meta: Dict[str, Any], stats: Dict[str, float]) -> str:
         """Fills in an adversary weapon's Valence Bonus and returns the line telling the player where it came from.
@@ -1186,7 +1218,6 @@ class ScreenModAnalyzer:
         return {k: v for k, v in stats.items() if str(k).startswith("valence_")}
 
     def calculate_comprehensive_metrics(self, w_meta: Dict[str, Any], left_stats: Optional[Dict[str, float]] = None, mod_objs: Optional[List[Dict[str, Any]]] = None, riven_stats: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
-            from scripts.warframe_damage_engine import WarframeDamageEngine
             if not hasattr(self, 'damage_engine') or not self.damage_engine:
                 self.damage_engine = WarframeDamageEngine()
             valence_stats = self._valence_only(left_stats)
@@ -1529,8 +1560,6 @@ class ScreenModAnalyzer:
         return res
 
     def format_calculation_breakdown(self, w_meta: Dict[str, Any], mod_objs: List[Dict[str, Any]], metrics: Dict[str, Any], riven_stats: Optional[Dict[str, float]] = None) -> str:
-        import math
-        from scripts.damage_formulas import hm_crit_avg
         ON_KILL_LABELS = {'damage': '피해', 'crit_chance': '치명타 확률', 'crit_damage': '치명타 피해', 'multishot': '멀티샷',
                           'status': '상태이상 확률', 'status_chance': '상태이상 확률', 'status_type_direct': '상태이상 종류당 피해',
                           'attack_speed': '공격 속도', 'fire_rate': '연사력'}
@@ -1544,7 +1573,6 @@ class ScreenModAnalyzer:
 
         engine = getattr(self, 'damage_engine', None)
         if engine is None:
-            from scripts.warframe_damage_engine import WarframeDamageEngine
             engine = WarframeDamageEngine()
         prepared_mods = engine._prepare_mods(w_meta, list(mod_objs or [])) if mod_objs else []
 
@@ -1739,8 +1767,6 @@ class ScreenModAnalyzer:
         return "\n".join(breakdown)
 
     def _build_slot_candidates(self, w_meta: Dict[str, Any], category: str) -> List[Any]:
-        from scripts.jamo_matcher import CATEGORY_MAPPING, decompose_hangul
-
         allowed = CATEGORY_MAPPING.get(category, [])
         w_type = (w_meta.get("type") or "").lower()
         w_type_norm = "rifle" if w_type == "assault rifle" else w_type
@@ -1953,8 +1979,6 @@ class ScreenModAnalyzer:
             return None
 
     def _detect_arcane(self, img, category: Optional[str]) -> Optional[Dict[str, Any]]:
-        from rapidfuzz import fuzz
-
         if winocr is None or category not in ('Primary', 'Secondary', 'Melee'):
             return None
 
