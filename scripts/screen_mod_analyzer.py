@@ -32,6 +32,18 @@ from scripts.riven_reroll_reader import STAT_DISPLAY, looks_like_reroll_screen, 
 from scripts.innate_traits import BONUS_ELEMENTS, BONUS_MAX, BONUS_MIN, bonus_in, is_adversary, parse_bonus_answer, set_bonus
 
 
+def _same_pixels_as_gray(img_rgb: Image.Image, img_gray: Image.Image, img_contrast: Image.Image) -> bool:
+    """True when OCR would get the same pixels from img_rgb and its autocontrast copy.
+
+    That holds when autocontrast left the gray image unchanged and the RGB image is itself gray
+    (R == G == B everywhere), since L of a gray pixel is that same value.
+    """
+    if img_contrast.tobytes() != img_gray.tobytes():
+        return False
+    r, g, b = img_rgb.split()
+    return r.tobytes() == g.tobytes() == b.tobytes() == img_gray.tobytes()
+
+
 def looks_like_riven_card(slot_text: str) -> bool:
     """On the Korean client only riven names are in Latin letters (코린트 Crita-armatox).
 
@@ -160,7 +172,12 @@ class ScreenModAnalyzer:
                 asyncio.set_event_loop(loop)
 
                 ocr_result_original = loop.run_until_complete(winocr.recognize_pil(img, lang="ko"))
-                ocr_result_high_contrast = loop.run_until_complete(winocr.recognize_pil(img_high_contrast, lang="ko"))
+                if _same_pixels_as_gray(img, img_gray, img_high_contrast):
+                    # Binarized and masked crops are already full-range gray: autocontrast changes nothing, and
+                    # OCR of identical pixels reads the same, so the second pass would only repeat the first.
+                    ocr_result_high_contrast = ocr_result_original
+                else:
+                    ocr_result_high_contrast = loop.run_until_complete(winocr.recognize_pil(img_high_contrast, lang="ko"))
 
                 loop.close()
 
