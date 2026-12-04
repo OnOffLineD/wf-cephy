@@ -68,6 +68,38 @@ INFERRED_WEAPON_NOTE = (
 )
 
 
+# Common winocr misreadings of mod names on slot cards, fixed in this order.
+SLOT_TEXT_FIXES = [
+    (r'유니신1?ズ|컨터유니션즈|헌터\s*유니션즈|건터\s*유니션즈', '헌터 뮤니션즈'),
+    (r'[人入ㅅ2]\s*코\s*[프끄豇표고*虹]?|코고', '스코프'),
+    (r'갈[Bb]|르晷나|聖나|[가-힣\?]?바나이즈[드뚜S]?|갈[dH]\s*나이즈드|(?<!갈바)나이즈드|길바나이즈드|결구', '갈바나이즈드'),
+    (r'보래E?C[öo]ltatak|Crit[uüäöa-zQ]*tak|Crltatak', '브래튼 Critatak', re.I),
+    (r'\b라임드슈레드\b', '프라임드 슈레드'),
+    (r'[효크目å됴뇨]\s*라이\s*[오으호]?', '크라이오'),
+    (r'어큐이(?:EI|E\||디|터|티)', '어큐이티'),
+    (r'(?:프라[함림럼힘]|표라임|교라임|노라임|노라이드|缸라임)(?:드|c|대|大)?', '프라임드'),
+    (r'(?:^|\s)(?:라임드|l임드|부라임드|꾸라임드|가임드)', ' 프라임드'),
+    (r'(?:[눔푼][안인]트|폴[험헠]크)', '포인트'),
+    (r'(?:블[험헠]크|붇랭크|듣랭크|블램크|뙤부햇크|뿐:푳乶크|부鬱븤)', '블랭크'),
+    (r'(?:포인트[,\s\/]*블랭크|프라임드\s*포인트|프라함드\s*눔안트|프라힘드눔안트)', '프라임드 포인트 블랭크'),
+    (r'(?:근[i|]?피[다터][국클]?립|리[`\'!]*\s*[표쪡테파]터\s*[클뒐뭫럮쭾]*|昷다하|리표터)', '리피터 클립'),
+    (r'(?:꼬건|년?사거|삿거|산거|들건|잣건)', '샷건'),
+    (r'(?:에?탐[己리\s]*\s*[자스츠]트|멘\s*탐[리\s]*[-~]?\s*[츠스]|수?엔[怍屯\s\?]*[I|화리][흐츠리&톼고주스트\-0-9]*|멘탈리[자스츠]트?|[a-zA-Z가-힣\?]*[쮸빨탈멘랼]리[츠스]트|일리엔[!빨탈]리스트|일리엔!랼리스트|리엔나리고)', '엘리멘탈리스트'),
+    (r'(?:가?전래스[그疇]?|수전하스|가~래스그|[질칠실]일\s*그래스프|자그래스)', '칠링 그래스프'),
+    (r'(?:수\(?부한|브나이[주즈][cd\.]*|令四91즈c|[깐깔길]?갈?브[테나][이즈트=]+헬|[가-힣\?!]*\s*브나이[주즈트=]+\s*헬)', '갈바나이즈드 헬'),
+    (r'(?:갈하나아[질즈]|힐바나이[죄즈]드|바나OL즈c|하나OL즈c|부반브으l들\.나|수하L@즈c|바나이즈[cd])', '갈바나이즈드'),
+    (r'갈바나이즈드\s*(?:[한할함]|헬팀|헬)', '갈바나이즈드 헬'),
+    (r'(?:[0oO]H시드|애시로|애시드\s*[월쉘][즈스]?)', '애시드 쉘즈'),
+    (r'(?:클레[-\s]*인피[-\s]*|듬레\'?Å?한[덮협]?[뉴특]?[쵸뇨1言]*|글러츠한표[규녂][료뇨][1트]*|클레-」인)', '클렌즈 인페스티드'),
+]
+
+
+def fix_slot_ocr_text(text: str) -> str:
+    for pattern, replacement, *flags in SLOT_TEXT_FIXES:
+        text = re.sub(pattern, replacement, text, flags=flags[0] if flags else 0)
+    return text
+
+
 def _same_pixels_as_gray(img_rgb: Image.Image, img_gray: Image.Image, img_contrast: Image.Image) -> bool:
     """True when OCR would get the same pixels from img_rgb and its autocontrast copy.
 
@@ -999,94 +1031,17 @@ class ScreenModAnalyzer:
             img = Image.open(img)
         w, h = img.size
 
-        yolo_used = False
-        slot_boxes = []
-        equipped_slot_count = 0
-
         is_fullscreen, offset_x, base_w = self._detect_screen_layout(img)
         ar = w / float(h) if h > 0 else 1.77
         min_slots = 7 if (not is_fullscreen and (h < 550 or ar >= 2.0)) else 4
 
-        if self.yolo_detector and self.yolo_detector.is_available():
-            try:
-                layout = self._yolo_layout(img)
-                if layout.get("total_detected", 0) >= min_slots:
-                    for s_name in ["AuraStance", "Exilus"]:
-                        s_info = layout.get("special_slots", {}).get(s_name)
-                        if s_info and s_info.get("box"):
-                            slot_boxes.append((s_name, s_info["box"], s_info.get("is_empty", False), s_info.get("is_riven", False)))
-                    for k in sorted(layout.get("main_slots", {}).keys()):
-                        s_info = layout["main_slots"][k]
-                        if s_info and s_info.get("box"):
-                            slot_boxes.append((k, s_info["box"], s_info.get("is_empty", False), s_info.get("is_riven", False)))
-                    if len(slot_boxes) >= min_slots:
-                        yolo_used = True
-                        equipped_slot_count = layout.get("equipped_slot_count", 0)
-            except Exception:
-                yolo_used = False
-
-        if not yolo_used:
-            ar = w / float(h) if h > 0 else 1.77
-            # Case 1: Tight crop of 8 mod slots (2 rows x 4 columns)
-            if (2.0 <= ar <= 5.0 and not is_fullscreen) or (not is_fullscreen and h < 550 and ar >= 1.8):
-                cw = w / 4.0
-                rh = h / 2.0
-                raw_boxes = [
-                    ("R1_C1", (int(0 * cw), int(0 * rh), int(1 * cw), int(1 * rh))),
-                    ("R1_C2", (int(1 * cw), int(0 * rh), int(2 * cw), int(1 * rh))),
-                    ("R1_C3", (int(2 * cw), int(0 * rh), int(3 * cw), int(1 * rh))),
-                    ("R1_C4", (int(3 * cw), int(0 * rh), int(4 * cw), int(1 * rh))),
-                    ("R2_C1", (int(0 * cw), int(1 * rh), int(1 * cw), int(2 * rh))),
-                    ("R2_C2", (int(1 * cw), int(1 * rh), int(2 * cw), int(2 * rh))),
-                    ("R2_C3", (int(2 * cw), int(1 * rh), int(3 * cw), int(2 * rh))),
-                    ("R2_C4", (int(3 * cw), int(1 * rh), int(4 * cw), int(2 * rh))),
-                ]
-            elif 1.1 <= ar < 2.0 and not is_fullscreen and h < 750:
-                # 3-row crop: top row (Aura/Exilus) ~ 28%, bottom 2 rows (8 main slots) ~ 72%
-                top_h = int(h * 0.28)
-                main_h = h - top_h
-                cw = w / 4.0
-                rh = main_h / 2.0
-                raw_boxes = [
-                    ("AuraStance", (int(w * 0.40), 0, int(w * 0.65), top_h)),
-                    ("Exilus", (int(w * 0.70), 0, int(w * 0.95), top_h)),
-                    ("R1_C1", (int(0 * cw), top_h + int(0 * rh), int(1 * cw), top_h + int(1 * rh))),
-                    ("R1_C2", (int(1 * cw), top_h + int(0 * rh), int(2 * cw), top_h + int(1 * rh))),
-                    ("R1_C3", (int(2 * cw), top_h + int(0 * rh), int(3 * cw), top_h + int(1 * rh))),
-                    ("R1_C4", (int(3 * cw), top_h + int(0 * rh), int(4 * cw), top_h + int(1 * rh))),
-                    ("R2_C1", (int(0 * cw), top_h + int(1 * rh), int(1 * cw), top_h + int(2 * rh))),
-                    ("R2_C2", (int(1 * cw), top_h + int(1 * rh), int(2 * cw), top_h + int(2 * rh))),
-                    ("R2_C3", (int(2 * cw), top_h + int(1 * rh), int(3 * cw), top_h + int(2 * rh))),
-                    ("R2_C4", (int(3 * cw), top_h + int(1 * rh), int(4 * cw), top_h + int(2 * rh))),
-                ]
-            elif ar < 1.0 and not is_fullscreen:
-                # Single mod crop (e.g. Riven card)
-                raw_boxes = [("R1_C1", (0, 0, w, h))]
-            elif not is_fullscreen:
-                raw_boxes = [
-                    ("Stance", (offset_x + int(base_w * 0.48), int(h * 0.20), offset_x + int(base_w * 0.65), int(h * 0.42))),
-                    ("R1_C1", (offset_x + int(base_w * 0.26), int(h * 0.43), offset_x + int(base_w * 0.42), int(h * 0.68))),
-                    ("R1_C2", (offset_x + int(base_w * 0.41), int(h * 0.43), offset_x + int(base_w * 0.57), int(h * 0.68))),
-                    ("R1_C3", (offset_x + int(base_w * 0.56), int(h * 0.43), offset_x + int(base_w * 0.72), int(h * 0.68))),
-                    ("R1_C4", (offset_x + int(base_w * 0.71), int(h * 0.43), offset_x + int(base_w * 0.87), int(h * 0.68))),
-                    ("R2_C1", (offset_x + int(base_w * 0.26), int(h * 0.68), offset_x + int(base_w * 0.42), int(h * 0.94))),
-                    ("R2_C2", (offset_x + int(base_w * 0.41), int(h * 0.68), offset_x + int(base_w * 0.57), int(h * 0.94))),
-                    ("R2_C3", (offset_x + int(base_w * 0.56), int(h * 0.68), offset_x + int(base_w * 0.72), int(h * 0.94))),
-                    ("R2_C4", (offset_x + int(base_w * 0.71), int(h * 0.68), offset_x + int(base_w * 0.87), int(h * 0.94))),
-                ]
-            else:
-                raw_boxes = [
-                    ("Stance", (offset_x + int(base_w * 0.53), int(h * 0.17), offset_x + int(base_w * 0.67), int(h * 0.27))),
-                    ("R1_C1", (offset_x + int(base_w * 0.33), int(h * 0.29), offset_x + int(base_w * 0.47), int(h * 0.42))),
-                    ("R1_C2", (offset_x + int(base_w * 0.47), int(h * 0.29), offset_x + int(base_w * 0.60), int(h * 0.42))),
-                    ("R1_C3", (offset_x + int(base_w * 0.60), int(h * 0.29), offset_x + int(base_w * 0.73), int(h * 0.42))),
-                    ("R1_C4", (offset_x + int(base_w * 0.73), int(h * 0.29), offset_x + int(base_w * 0.87), int(h * 0.42))),
-                    ("R2_C1", (offset_x + int(base_w * 0.33), int(h * 0.42), offset_x + int(base_w * 0.47), int(h * 0.55))),
-                    ("R2_C2", (offset_x + int(base_w * 0.47), int(h * 0.42), offset_x + int(base_w * 0.60), int(h * 0.55))),
-                    ("R2_C3", (offset_x + int(base_w * 0.60), int(h * 0.42), offset_x + int(base_w * 0.73), int(h * 0.55))),
-                    ("R2_C4", (offset_x + int(base_w * 0.73), int(h * 0.42), offset_x + int(base_w * 0.87), int(h * 0.55))),
-                ]
-            slot_boxes = [(name, box, False) for name, box in raw_boxes]
+        yolo = self._yolo_slot_boxes(img, min_slots)
+        yolo_used = yolo is not None
+        if yolo_used:
+            slot_boxes, equipped_slot_count = yolo
+        else:
+            equipped_slot_count = 0
+            slot_boxes = [(name, box, False) for name, box in self._grid_slot_boxes(w, h, is_fullscreen, offset_x, base_w)]
 
         slot_results = []
         scale = 3 if not is_fullscreen else 2
@@ -1106,57 +1061,10 @@ class ScreenModAnalyzer:
                 if slot_name != 'Stance' and std_val > 28.0 and bright_ratio > 0.02:
                     equipped_slot_count += 1
 
-            t_raw = self.ocr_image(crop)
-            up = crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.LANCZOS)
-            t_up = self.ocr_image(up)
-            gray = up.convert('L')
-            bin_img = gray.point(lambda x: 255 if x > 135 else 0, mode='1')
-            t_bin = self.ocr_image(bin_img.convert('L'))
-
-            # Dedicated title strip OCR (focuses on mod name, avoids card art)
-            ch = crop.height
-            strip = crop.crop((0, int(ch * 0.12), crop.width, int(ch * 0.65)))
-            t_str1 = self.ocr_image(strip)
-            t_str2 = self.ocr_image(strip.resize((strip.width * 2, strip.height * 2), Image.Resampling.LANCZOS))
-            t_str3 = self.ocr_image(strip.resize((strip.width * 3, strip.height * 3), Image.Resampling.LANCZOS))
-
-            # White-text mask variants: remove card-art background so WinRT OCR reads the title cleanly
-            norm_texts = []
-            mask_scale = 2.0 if crop.width < 400 else 1.0
-            tall_strip = crop.crop((0, int(ch * 0.10), crop.width, int(ch * 0.85)))
-            for m_src, thr in ((strip, 205), (strip, 220), (strip, 190), (tall_strip, 205), (tall_strip, 220)):
-                m_arr = (np.array(m_src.convert('RGB')).min(axis=2) >= thr).astype(np.uint8) * 255
-                m_img = Image.fromarray(255 - m_arr).convert('L')
-                m_img = m_img.resize((max(8, int(m_img.width * mask_scale)), max(8, int(m_img.height * mask_scale))), Image.Resampling.LANCZOS)
-                m_img = ImageOps.expand(m_img, border=20, fill=255).convert('RGB')
-                norm_texts.append(self.ocr_image(m_img))
-
-            combined_text = f'{t_raw} ||| {t_up} ||| {t_bin} ||| {t_str1} ||| {t_str2} ||| {t_str3} ||| ' + ' ||| '.join(norm_texts)
-            combined_text = combined_text.strip()
+            combined_text = self._read_slot_text(crop, scale)
             if is_riven_slot:
                 combined_text = f"리벤 riven {combined_text}".strip()
-            combined_text = re.sub(r'유니신1?ズ|컨터유니션즈|헌터\s*유니션즈|건터\s*유니션즈', '헌터 뮤니션즈', combined_text)
-            combined_text = re.sub(r'[人入ㅅ2]\s*코\s*[프끄豇표고*虹]?|코고', '스코프', combined_text)
-            combined_text = re.sub(r'갈[Bb]|르晷나|聖나|[가-힣\?]?바나이즈[드뚜S]?|갈[dH]\s*나이즈드|(?<!갈바)나이즈드|길바나이즈드|결구', '갈바나이즈드', combined_text)
-            combined_text = re.sub(r'보래E?C[öo]ltatak|Crit[uüäöa-zQ]*tak|Crltatak', '브래튼 Critatak', combined_text, flags=re.I)
-            combined_text = re.sub(r'\b라임드슈레드\b', '프라임드 슈레드', combined_text)
-            combined_text = re.sub(r'[효크目å됴뇨]\s*라이\s*[오으호]?', '크라이오', combined_text)
-            combined_text = re.sub(r'어큐이(?:EI|E\||디|터|티)', '어큐이티', combined_text)
-            combined_text = re.sub(r'(?:프라[함림럼힘]|표라임|교라임|노라임|노라이드|缸라임)(?:드|c|대|大)?', '프라임드', combined_text)
-            combined_text = re.sub(r'(?:^|\s)(?:라임드|l임드|부라임드|꾸라임드|가임드)', ' 프라임드', combined_text)
-            combined_text = re.sub(r'(?:[눔푼][안인]트|폴[험헠]크)', '포인트', combined_text)
-            combined_text = re.sub(r'(?:블[험헠]크|붇랭크|듣랭크|블램크|뙤부햇크|뿐:푳乶크|부鬱븤)', '블랭크', combined_text)
-            combined_text = re.sub(r'(?:포인트[,\s\/]*블랭크|프라임드\s*포인트|프라함드\s*눔안트|프라힘드눔안트)', '프라임드 포인트 블랭크', combined_text)
-            combined_text = re.sub(r'(?:근[i|]?피[다터][국클]?립|리[`\'!]*\s*[표쪡테파]터\s*[클뒐뭫럮쭾]*|昷다하|리표터)', '리피터 클립', combined_text)
-            combined_text = re.sub(r'(?:꼬건|년?사거|삿거|산거|들건|잣건)', '샷건', combined_text)
-            combined_text = re.sub(r'(?:에?탐[己리\s]*\s*[자스츠]트|멘\s*탐[리\s]*[-~]?\s*[츠스]|수?엔[怍屯\s\?]*[I|화리][흐츠리&톼고주스트\-0-9]*|멘탈리[자스츠]트?|[a-zA-Z가-힣\?]*[쮸빨탈멘랼]리[츠스]트|일리엔[!빨탈]리스트|일리엔!랼리스트|리엔나리고)', '엘리멘탈리스트', combined_text)
-            combined_text = re.sub(r'(?:가?전래스[그疇]?|수전하스|가~래스그|[질칠실]일\s*그래스프|자그래스)', '칠링 그래스프', combined_text)
-            combined_text = re.sub(r'(?:수\(?부한|브나이[주즈][cd\.]*|令四91즈c|[깐깔길]?갈?브[테나][이즈트=]+헬|[가-힣\?!]*\s*브나이[주즈트=]+\s*헬)', '갈바나이즈드 헬', combined_text)
-            combined_text = re.sub(r'(?:갈하나아[질즈]|힐바나이[죄즈]드|바나OL즈c|하나OL즈c|부반브으l들\.나|수하L@즈c|바나이즈[cd])', '갈바나이즈드', combined_text)
-            combined_text = re.sub(r'갈바나이즈드\s*(?:[한할함]|헬팀|헬)', '갈바나이즈드 헬', combined_text)
-            combined_text = re.sub(r'(?:[0oO]H시드|애시로|애시드\s*[월쉘][즈스]?)', '애시드 쉘즈', combined_text)
-            combined_text = re.sub(r'(?:클레[-\s]*인피[-\s]*|듬레\'?Å?한[덮협]?[뉴특]?[쵸뇨1言]*|글러츠한표[규녂][료뇨][1트]*|클레-」인)', '클렌즈 인페스티드', combined_text)
-            slot_results.append((slot_name, combined_text))
+            slot_results.append((slot_name, fix_slot_ocr_text(combined_text)))
 
         return {
             "slot_results": slot_results,
@@ -1167,6 +1075,128 @@ class ScreenModAnalyzer:
             "equipped_slot_count": equipped_slot_count,
             "yolo_used": yolo_used
         }
+
+    def _yolo_slot_boxes(self, img, min_slots: int) -> Optional[Tuple[List[tuple], int]]:
+        """(slot boxes, equipped slot count) from YOLO, or None when it is missing, fails or finds fewer than min_slots.
+
+        Each box is (slot name, box, is_empty, is_riven).
+        """
+        if not (self.yolo_detector and self.yolo_detector.is_available()):
+            return None
+        try:
+            layout = self._yolo_layout(img)
+            if layout.get("total_detected", 0) < min_slots:
+                return None
+            slot_boxes = []
+            for s_name in ["AuraStance", "Exilus"]:
+                s_info = layout.get("special_slots", {}).get(s_name)
+                if s_info and s_info.get("box"):
+                    slot_boxes.append((s_name, s_info["box"], s_info.get("is_empty", False), s_info.get("is_riven", False)))
+            for k in sorted(layout.get("main_slots", {}).keys()):
+                s_info = layout["main_slots"][k]
+                if s_info and s_info.get("box"):
+                    slot_boxes.append((k, s_info["box"], s_info.get("is_empty", False), s_info.get("is_riven", False)))
+            if len(slot_boxes) < min_slots:
+                return None
+            return slot_boxes, layout.get("equipped_slot_count", 0)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _grid_slot_boxes(w: int, h: int, is_fullscreen: bool, offset_x: int, base_w: int) -> List[Tuple[str, Tuple[int, int, int, int]]]:
+        """Fixed slot positions by screenshot shape, for when YOLO is unavailable or finds too few slots."""
+        ar = w / float(h) if h > 0 else 1.77
+        # Case 1: Tight crop of 8 mod slots (2 rows x 4 columns)
+        if (2.0 <= ar <= 5.0 and not is_fullscreen) or (not is_fullscreen and h < 550 and ar >= 1.8):
+            cw = w / 4.0
+            rh = h / 2.0
+            raw_boxes = [
+                ("R1_C1", (int(0 * cw), int(0 * rh), int(1 * cw), int(1 * rh))),
+                ("R1_C2", (int(1 * cw), int(0 * rh), int(2 * cw), int(1 * rh))),
+                ("R1_C3", (int(2 * cw), int(0 * rh), int(3 * cw), int(1 * rh))),
+                ("R1_C4", (int(3 * cw), int(0 * rh), int(4 * cw), int(1 * rh))),
+                ("R2_C1", (int(0 * cw), int(1 * rh), int(1 * cw), int(2 * rh))),
+                ("R2_C2", (int(1 * cw), int(1 * rh), int(2 * cw), int(2 * rh))),
+                ("R2_C3", (int(2 * cw), int(1 * rh), int(3 * cw), int(2 * rh))),
+                ("R2_C4", (int(3 * cw), int(1 * rh), int(4 * cw), int(2 * rh))),
+            ]
+        elif 1.1 <= ar < 2.0 and not is_fullscreen and h < 750:
+            # 3-row crop: top row (Aura/Exilus) ~ 28%, bottom 2 rows (8 main slots) ~ 72%
+            top_h = int(h * 0.28)
+            main_h = h - top_h
+            cw = w / 4.0
+            rh = main_h / 2.0
+            raw_boxes = [
+                ("AuraStance", (int(w * 0.40), 0, int(w * 0.65), top_h)),
+                ("Exilus", (int(w * 0.70), 0, int(w * 0.95), top_h)),
+                ("R1_C1", (int(0 * cw), top_h + int(0 * rh), int(1 * cw), top_h + int(1 * rh))),
+                ("R1_C2", (int(1 * cw), top_h + int(0 * rh), int(2 * cw), top_h + int(1 * rh))),
+                ("R1_C3", (int(2 * cw), top_h + int(0 * rh), int(3 * cw), top_h + int(1 * rh))),
+                ("R1_C4", (int(3 * cw), top_h + int(0 * rh), int(4 * cw), top_h + int(1 * rh))),
+                ("R2_C1", (int(0 * cw), top_h + int(1 * rh), int(1 * cw), top_h + int(2 * rh))),
+                ("R2_C2", (int(1 * cw), top_h + int(1 * rh), int(2 * cw), top_h + int(2 * rh))),
+                ("R2_C3", (int(2 * cw), top_h + int(1 * rh), int(3 * cw), top_h + int(2 * rh))),
+                ("R2_C4", (int(3 * cw), top_h + int(1 * rh), int(4 * cw), top_h + int(2 * rh))),
+            ]
+        elif ar < 1.0 and not is_fullscreen:
+            # Single mod crop (e.g. Riven card)
+            raw_boxes = [("R1_C1", (0, 0, w, h))]
+        elif not is_fullscreen:
+            raw_boxes = [
+                ("Stance", (offset_x + int(base_w * 0.48), int(h * 0.20), offset_x + int(base_w * 0.65), int(h * 0.42))),
+                ("R1_C1", (offset_x + int(base_w * 0.26), int(h * 0.43), offset_x + int(base_w * 0.42), int(h * 0.68))),
+                ("R1_C2", (offset_x + int(base_w * 0.41), int(h * 0.43), offset_x + int(base_w * 0.57), int(h * 0.68))),
+                ("R1_C3", (offset_x + int(base_w * 0.56), int(h * 0.43), offset_x + int(base_w * 0.72), int(h * 0.68))),
+                ("R1_C4", (offset_x + int(base_w * 0.71), int(h * 0.43), offset_x + int(base_w * 0.87), int(h * 0.68))),
+                ("R2_C1", (offset_x + int(base_w * 0.26), int(h * 0.68), offset_x + int(base_w * 0.42), int(h * 0.94))),
+                ("R2_C2", (offset_x + int(base_w * 0.41), int(h * 0.68), offset_x + int(base_w * 0.57), int(h * 0.94))),
+                ("R2_C3", (offset_x + int(base_w * 0.56), int(h * 0.68), offset_x + int(base_w * 0.72), int(h * 0.94))),
+                ("R2_C4", (offset_x + int(base_w * 0.71), int(h * 0.68), offset_x + int(base_w * 0.87), int(h * 0.94))),
+            ]
+        else:
+            raw_boxes = [
+                ("Stance", (offset_x + int(base_w * 0.53), int(h * 0.17), offset_x + int(base_w * 0.67), int(h * 0.27))),
+                ("R1_C1", (offset_x + int(base_w * 0.33), int(h * 0.29), offset_x + int(base_w * 0.47), int(h * 0.42))),
+                ("R1_C2", (offset_x + int(base_w * 0.47), int(h * 0.29), offset_x + int(base_w * 0.60), int(h * 0.42))),
+                ("R1_C3", (offset_x + int(base_w * 0.60), int(h * 0.29), offset_x + int(base_w * 0.73), int(h * 0.42))),
+                ("R1_C4", (offset_x + int(base_w * 0.73), int(h * 0.29), offset_x + int(base_w * 0.87), int(h * 0.42))),
+                ("R2_C1", (offset_x + int(base_w * 0.33), int(h * 0.42), offset_x + int(base_w * 0.47), int(h * 0.55))),
+                ("R2_C2", (offset_x + int(base_w * 0.47), int(h * 0.42), offset_x + int(base_w * 0.60), int(h * 0.55))),
+                ("R2_C3", (offset_x + int(base_w * 0.60), int(h * 0.42), offset_x + int(base_w * 0.73), int(h * 0.55))),
+                ("R2_C4", (offset_x + int(base_w * 0.73), int(h * 0.42), offset_x + int(base_w * 0.87), int(h * 0.55))),
+            ]
+        return raw_boxes
+
+    def _read_slot_text(self, crop, scale: int) -> str:
+        """OCR of one slot card in eleven variants (raw, upscaled, binarized, title strips, white-text masks), joined by '|||'."""
+        t_raw = self.ocr_image(crop)
+        up = crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.LANCZOS)
+        t_up = self.ocr_image(up)
+        gray = up.convert('L')
+        bin_img = gray.point(lambda x: 255 if x > 135 else 0, mode='1')
+        t_bin = self.ocr_image(bin_img.convert('L'))
+
+        # Dedicated title strip OCR (focuses on mod name, avoids card art)
+        ch = crop.height
+        strip = crop.crop((0, int(ch * 0.12), crop.width, int(ch * 0.65)))
+        t_str1 = self.ocr_image(strip)
+        t_str2 = self.ocr_image(strip.resize((strip.width * 2, strip.height * 2), Image.Resampling.LANCZOS))
+        t_str3 = self.ocr_image(strip.resize((strip.width * 3, strip.height * 3), Image.Resampling.LANCZOS))
+
+        # White-text mask variants: remove card-art background so WinRT OCR reads the title cleanly
+        norm_texts = []
+        mask_scale = 2.0 if crop.width < 400 else 1.0
+        tall_strip = crop.crop((0, int(ch * 0.10), crop.width, int(ch * 0.85)))
+        for m_src, thr in ((strip, 205), (strip, 220), (strip, 190), (tall_strip, 205), (tall_strip, 220)):
+            m_arr = (np.array(m_src.convert('RGB')).min(axis=2) >= thr).astype(np.uint8) * 255
+            m_img = Image.fromarray(255 - m_arr).convert('L')
+            m_img = m_img.resize((max(8, int(m_img.width * mask_scale)), max(8, int(m_img.height * mask_scale))), Image.Resampling.LANCZOS)
+            m_img = ImageOps.expand(m_img, border=20, fill=255).convert('RGB')
+            norm_texts.append(self.ocr_image(m_img))
+
+        combined_text = f'{t_raw} ||| {t_up} ||| {t_bin} ||| {t_str1} ||| {t_str2} ||| {t_str3} ||| ' + ' ||| '.join(norm_texts)
+        combined_text = combined_text.strip()
+        return combined_text
 
     def extract_left_panel_stats(self, img, full_text: Optional[str] = None) -> Dict[str, float]:
             if isinstance(img, str):
