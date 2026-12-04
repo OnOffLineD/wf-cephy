@@ -270,7 +270,7 @@ class ScreenModAnalyzer:
             if not w_meta:
                 if self.yolo_detector and self.yolo_detector.is_available():
                     try:
-                        layout = self.yolo_detector.detect_layout(img)
+                        layout = self._yolo_layout(img)
                         h_box = layout.get("name_header_box")
                         if h_box:
                             h_crop = img.crop(h_box)
@@ -953,6 +953,15 @@ class ScreenModAnalyzer:
             base_w = w
         return is_fullscreen, offset_x, base_w
 
+    def _yolo_layout(self, img) -> Dict[str, Any]:
+        """detect_layout, run once per image: the weapon header lookup and the slot OCR both need it."""
+        cached = getattr(self, '_layout_cache', None)
+        if cached is not None and cached[0] is img:
+            return cached[1]
+        layout = self.yolo_detector.detect_layout(img)
+        self._layout_cache = (img, layout)
+        return layout
+
     def crop_and_ocr_mod_slots(self, img, category=None) -> Dict[str, Any]:
         if isinstance(img, str):
             img = Image.open(img)
@@ -968,7 +977,7 @@ class ScreenModAnalyzer:
 
         if self.yolo_detector and self.yolo_detector.is_available():
             try:
-                layout = self.yolo_detector.detect_layout(img)
+                layout = self._yolo_layout(img)
                 if layout.get("total_detected", 0) >= min_slots:
                     for s_name in ["AuraStance", "Exilus"]:
                         s_info = layout.get("special_slots", {}).get(s_name)
