@@ -7,7 +7,7 @@ Generate high-fidelity Warframe / Cephalon Ordis theme UI assets:
 """
 import os
 import math
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 ICONS_DIR = os.path.join(ROOT_DIR, "assets", "icons")
@@ -248,7 +248,6 @@ def generate_settings_icon():
         a2 = math.radians(angle_base - 6)
         a3 = math.radians(angle_base + 6)
         a4 = math.radians(angle_base + 10)
-        a_next = math.radians(angle_base + (360.0 / num_teeth) - 10)
 
         points.append((cx + int(r_inner * math.cos(a1)), cy + int(r_inner * math.sin(a1))))
         points.append((cx + int(r_outer * math.cos(a2)), cy + int(r_outer * math.sin(a2))))

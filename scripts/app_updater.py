@@ -38,7 +38,6 @@ if ROOT_DIR not in sys.path:
 from scripts.path_config import (
     GAME_DATA_LIVE_DIRNAME,
     REFRESHED_GAME_DATA_FILES,
-    get_path,
     get_user_data_path,
     live_game_data_dir,
     write_json_atomic,
@@ -1138,12 +1137,12 @@ def format_apply_summary(result: Dict[str, Any]) -> str:
 # ----------------------------------------------------------------------
 try:
     from PyQt6.QtCore import Qt, pyqtSignal
-    from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+    from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
     _HAS_QT = True
 except ImportError:
     try:
         from PySide6.QtCore import Qt, Signal as pyqtSignal
-        from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+        from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
         _HAS_QT = True
     except ImportError:
         _HAS_QT = False

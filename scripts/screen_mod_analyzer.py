@@ -628,11 +628,11 @@ class ScreenModAnalyzer:
     @staticmethod
     def _riven_notice() -> str:
         return (
-            f"\n\n🔮 **[세팔론 오디스 - 리벤 모드 감지 알림]**\n"
-            f"오퍼레이터님! 슬롯에서 **장착된 리벤 모드**를 포착했습니다!\n"
-            f"리벤 모드는 플레이어마다 고유 옵션 수치(치확/치피/피해/멀티샷 등)가 천차만별입니다.\n"
-            f"💬 **리벤 수치가 어떻게 되나요?** 채팅창에 바로 입력(예: `치확 150 치피 120` 또는 `피해 165 멀샷 90`)하시거나,\n"
-            f"📸 리벤 모드 팝업 창을 캡처(`F9` 또는 `Ctrl+V`)해 주시면 리벤 적용 전후 정밀 DPS를 즉시 재계산해 드리겠습니다!"
+            "\n\n🔮 **[세팔론 오디스 - 리벤 모드 감지 알림]**\n"
+            "오퍼레이터님! 슬롯에서 **장착된 리벤 모드**를 포착했습니다!\n"
+            "리벤 모드는 플레이어마다 고유 옵션 수치(치확/치피/피해/멀티샷 등)가 천차만별입니다.\n"
+            "💬 **리벤 수치가 어떻게 되나요?** 채팅창에 바로 입력(예: `치확 150 치피 120` 또는 `피해 165 멀샷 90`)하시거나,\n"
+            "📸 리벤 모드 팝업 창을 캡처(`F9` 또는 `Ctrl+V`)해 주시면 리벤 적용 전후 정밀 DPS를 즉시 재계산해 드리겠습니다!"
         )
 
     def format_ordis_briefing(self, w_meta: Dict[str, Any], detected_mods: List[str], metrics: Dict[str, Any]) -> str:
@@ -657,7 +657,7 @@ class ScreenModAnalyzer:
         ms_extra = metrics.get("ms_extra_pct", 0.0)
 
         lines = [
-            f"**[세팔론 오디스 - 하이브리드 종합 진단 리포트]**",
+            "**[세팔론 오디스 - 하이브리드 종합 진단 리포트]**",
             f"🎯 **분석 대상 무기**: `{weapon_display}`",
             f"🧩 **감지된 모드/옵션**: {mods_str}\n",
             f"📊 **[{base_title}]**:",
@@ -701,37 +701,37 @@ class ScreenModAnalyzer:
         if metrics.get("incarnon"):
             inc = metrics["incarnon"]
             trait = self.get_incarnon_trait_description(w_meta.get('name', ''), inc.get("attack_meta"))
-            lines.append(f"\n🌀 **[인카논 변신 폼 (Incarnon Genesis)]**:")
+            lines.append("\n🌀 **[인카논 변신 폼 (Incarnon Genesis)]**:")
             lines.append(f"• **변신 순간 폭딜**: 약 `{inc.get('burst_dps', 0):,.0f} DPS`")
             lines.append(f"• **인카논 단발 기대치**: 1발당 약 `{inc.get('expected_hit', 0):,.0f}`")
             lines.append(f"• **특성**: {trait}")
 
         if metrics.get("energy_disk"):
             ed = metrics["energy_disk"]
-            lines.append(f"\n🌀 **[고유 특성: 회전 에너지 디스크 (Energy Disk)]**:")
+            lines.append("\n🌀 **[고유 특성: 회전 에너지 디스크 (Energy Disk)]**:")
             lines.append(f"• **슬라이드 강공격 투사체 피해**: 약 `{ed.get('damage', 0):,.0f}` (지속 회전 다단히트)")
 
         if metrics.get("innate"):
-            lines.append(f"\n🧬 **[고유 특성]**:")
+            lines.append("\n🧬 **[고유 특성]**:")
             lines.extend(f"• {line}" for line in metrics["innate"])
 
         if metrics.get("radial"):
             rad = metrics["radial"]
             if is_melee:
-                lines.append(f"\n🔨 **[지면 강타 충격파 (Slam Radial)]**:")
+                lines.append("\n🔨 **[지면 강타 충격파 (Slam Radial)]**:")
                 lines.append(f"• **강타 충격파 단발**: 약 `{rad.get('base_damage', 0):,.0f}`")
             else:
-                lines.append(f"\n💥 **[범위 폭발 피해 (Radial AoE)]**:")
+                lines.append("\n💥 **[범위 폭발 피해 (Radial AoE)]**:")
                 lines.append(f"• **폭발 단발 피해**: 약 `{rad.get('base_damage', 0):,.0f}`")
 
         if metrics.get("heavy"):
             hev = metrics["heavy"]
-            lines.append(f"\n⚔️ **[근접 강공격 (Heavy Attack)]**:")
+            lines.append("\n⚔️ **[근접 강공격 (Heavy Attack)]**:")
             lines.append(f"• **강공격 최고 단발**: 약 `{hev.get('heavy_hit', 0):,.0f}`")
 
         if metrics.get("hunter_munitions"):
             hm = metrics["hunter_munitions"]
-            lines.append(f"\n🩸 **[헌터 뮤니션즈 트루 대미지]**:")
+            lines.append("\n🩸 **[헌터 뮤니션즈 트루 대미지]**:")
             lines.append(f"• **크리티컬 베기 틱**: 틱당 약 `{hm.get('bleed_tick', 0):,.0f}` (방어력 100% 무시!)")
 
         if metrics.get("arcane"):
@@ -751,7 +751,7 @@ class ScreenModAnalyzer:
         lines.extend(self._format_elements(metrics))
 
         lines.append("\n📐 **산출 기준**: 인게임 좌측 패널 OCR 수치가 아닌 무기 DB 원본 스탯과 인식된 모드·리벤 공식을 직접 대입해 계산했습니다.")
-        lines.append(f"\n💬 **오디스의 한마디**: 오퍼레이터님, 계산을 마쳤습니다! 전장을 찢어발기십시오!")
+        lines.append("\n💬 **오디스의 한마디**: 오퍼레이터님, 계산을 마쳤습니다! 전장을 찢어발기십시오!")
         return "\n".join(lines)
 
     ELEMENT_KR = {
@@ -1448,7 +1448,7 @@ class ScreenModAnalyzer:
         ]
 
         if riven_name:
-            lines.append(f'\n🔮 **리벤 모드 감지됨**: 리벤 고유 옵션(예: 치확 150 치피 120 또는 리벤 팝업 캡처)을 입력하시면 리벤 수치까지 함께 합산됩니다.')
+            lines.append('\n🔮 **리벤 모드 감지됨**: 리벤 고유 옵션(예: 치확 150 치피 120 또는 리벤 팝업 캡처)을 입력하시면 리벤 수치까지 함께 합산됩니다.')
 
         lines.append('\n💡 **인식 결과가 맞다면 아래 [✅ 인식 일치 - 데미지 계산 실행] 버튼을 눌러주십시오!**')
 
@@ -1530,13 +1530,10 @@ class ScreenModAnalyzer:
 
     def format_calculation_breakdown(self, w_meta: Dict[str, Any], mod_objs: List[Dict[str, Any]], metrics: Dict[str, Any], riven_stats: Optional[Dict[str, float]] = None) -> str:
         import math
-        from scripts.damage_formulas import average_crit_mult, hm_crit_avg
+        from scripts.damage_formulas import hm_crit_avg
         ON_KILL_LABELS = {'damage': '피해', 'crit_chance': '치명타 확률', 'crit_damage': '치명타 피해', 'multishot': '멀티샷',
                           'status': '상태이상 확률', 'status_chance': '상태이상 확률', 'status_type_direct': '상태이상 종류당 피해',
                           'attack_speed': '공격 속도', 'fire_rate': '연사력'}
-        w_name = w_meta.get('name', '')
-        w_kr = w_meta.get('kr_name', '')
-        w_disp = f'{w_name} ({w_kr})' if w_kr else w_name
         base_dmg = float(w_meta.get('total_damage', 18.0))
         base_cc = float(w_meta.get('crit_chance', 0.1))
         base_cc = base_cc / 100.0 if base_cc > 1.0 else base_cc
@@ -1645,7 +1642,6 @@ class ScreenModAnalyzer:
         active_fac = float(metrics.get('active_faction_bonus') or 0.0)
         fac_mult = max(0.0, 1.0 + active_fac)
 
-        crit_avg_mult = average_crit_mult(final_cc, final_cd, vigilante_chance=vig_chance)
         min_tier = int(final_cc + 1e-6) if final_cc > 0 else 0
         max_tier = max(1, math.ceil(final_cc - 1e-6)) if final_cc > 0 else 0
         min_tier_mult = 1.0 + min_tier * max(0.0, final_cd - 1.0)
@@ -1697,7 +1693,7 @@ class ScreenModAnalyzer:
             )
         )
         breakdown = [
-            f"1. 무기 코덱스 기본 스탯 (DB 원본 · 패널 OCR 미사용)",
+            "1. 무기 코덱스 기본 스탯 (DB 원본 · 패널 OCR 미사용)",
             f"  - 기본 피해: {base_dmg:.1f}",
             f"  - 기본 멀티샷(발사체): {base_ms:.1f}발" if not is_melee else f"  - 사거리: {w_meta.get('range', 2.5):.1f}m",
             f"  - 치명타 확률: {base_cc*100:.1f}%",
@@ -1705,11 +1701,11 @@ class ScreenModAnalyzer:
             f"  - 상태이상 확률: {base_sc*100:.1f}%",
             f"  - 연사력: {base_fr:.1f}",
             "",
-            f"2. 인식된 모드 & 리벤 합산 수치 (대입값)",
+            "2. 인식된 모드 & 리벤 합산 수치 (대입값)",
             *mod_details,
             f"  ↳ 🎯 [총합 적용치]: {tot_summary}",
             "",
-            f"3. 단계별 데미지 산출 공식 및 대입 흐름 (DB + 모드 공식 직결)",
+            "3. 단계별 데미지 산출 공식 및 대입 흐름 (DB + 모드 공식 직결)",
             f"  ① 최종 멀티샷 = {base_ms:.1f}발 × (1+멀티샷 모드 {mod_ms*100:+.1f}%) = {final_ms:.1f}발 (최소 {ms_min}발 확정 / {ms_extra:.0f}% 확률로 {ms_max}발 발사);" if not is_melee else f"  ① 근접 타격 판정 = {min_hit:,.1f};",
             step2,
             step3,
@@ -1958,8 +1954,6 @@ class ScreenModAnalyzer:
 
     def _detect_arcane(self, img, category: Optional[str]) -> Optional[Dict[str, Any]]:
         from rapidfuzz import fuzz
-        from pathlib import Path
-        import json
 
         if winocr is None or category not in ('Primary', 'Secondary', 'Melee'):
             return None

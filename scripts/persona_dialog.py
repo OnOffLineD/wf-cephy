@@ -5,7 +5,7 @@ from typing import Optional
 
 try:
     from PyQt6.QtWidgets import (
-        QDialog, QRadioButton, QButtonGroup, QTextEdit, QPushButton,
+        QRadioButton, QButtonGroup, QTextEdit, QPushButton,
         QVBoxLayout, QHBoxLayout, QLabel, QFrame, QApplication,
         QTabWidget, QWidget, QLineEdit, QFileDialog, QSpinBox, QComboBox, QCheckBox
     )
@@ -13,7 +13,7 @@ try:
     from PyQt6.QtGui import QIcon, QPainter, QPen
 except ImportError:
     from PySide6.QtWidgets import (
-        QDialog, QRadioButton, QButtonGroup, QTextEdit, QPushButton,
+        QRadioButton, QButtonGroup, QTextEdit, QPushButton,
         QVBoxLayout, QHBoxLayout, QLabel, QFrame, QApplication,
         QTabWidget, QWidget, QLineEdit, QFileDialog, QSpinBox, QComboBox, QCheckBox
     )

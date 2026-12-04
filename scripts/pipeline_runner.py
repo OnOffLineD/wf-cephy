@@ -12,7 +12,6 @@ Features:
 
 import argparse
 import json
-import os
 import re
 import stat
 import subprocess
@@ -21,7 +20,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 
 class LocalPipelineRunner:

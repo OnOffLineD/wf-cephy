@@ -5,7 +5,7 @@ import sys
 
 try:
     from PyQt6.QtWidgets import (
-        QApplication, QDialog, QVBoxLayout, QTabWidget, QTextBrowser,
+        QApplication, QVBoxLayout, QTabWidget, QTextBrowser,
         QTableWidget, QTableWidgetItem, QPushButton, QHBoxLayout, QWidget,
         QLabel, QFrame, QGridLayout, QComboBox, QCheckBox, QScrollArea, QSizePolicy, QSpinBox,
         QStyle, QStyleOptionSpinBox
@@ -14,7 +14,7 @@ try:
     from PyQt6.QtCore import Qt, QPointF, QEvent
 except ImportError:
     from PySide6.QtWidgets import (
-        QApplication, QDialog, QVBoxLayout, QTabWidget, QTextBrowser,
+        QApplication, QVBoxLayout, QTabWidget, QTextBrowser,
         QTableWidget, QTableWidgetItem, QPushButton, QHBoxLayout, QWidget,
         QLabel, QFrame, QGridLayout, QComboBox, QCheckBox, QScrollArea, QSizePolicy, QSpinBox,
         QStyle, QStyleOptionSpinBox

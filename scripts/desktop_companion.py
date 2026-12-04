@@ -301,7 +301,6 @@ class ChatBubble(QWidget):
         time_lbl = QLabel(time_str)
         time_lbl.setStyleSheet("color: #64748b; font-size: 10px;")
 
-        msg_box = QVBoxLayout()
         msg_lbl = QLabel(self.text if self.is_user else render_chat_markup(self.text))
         msg_lbl.setTextFormat(Qt.TextFormat.PlainText if self.is_user else Qt.TextFormat.RichText)
         msg_lbl.setWordWrap(True)
@@ -1623,7 +1622,6 @@ class OrdisCompanionApp(QWidget):
         pet_x = pet_rect.x()
         pet_y = pet_rect.y()
         pet_width = pet_rect.width()
-        pet_height = pet_rect.height()
     
         # Calculate the position directly above the pet, centered horizontally
         x = pet_x + (pet_width - self.width()) // 2
