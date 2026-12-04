@@ -3,6 +3,21 @@ import re
 from typing import Dict, Any, Optional, List, Tuple
 
 import scripts.innate_traits as _innate_mod
+from scripts.damage_formulas import (
+    FACTION_MODIFIERS,
+    average_crit_mult,
+    bleed_tick,
+    combine_elements,
+    effective_fire_rate,
+    faction_multipliers,
+    headcrit_avg_mult,
+    hm_crit_avg,
+    shooting_proportion,
+    status_dot_dps,
+    status_proc_total_damage,
+    status_tick_damage,
+    weak_point_multiplier,
+)
 from scripts.innate_traits import apply_innate_traits, describe as describe_innate
 
 _ALL_ELEMENTS = ('heat', 'cold', 'electric', 'toxin', 'blast', 'radiation', 'gas', 'magnetic', 'viral', 'corrosive')
@@ -430,7 +445,6 @@ class WarframeDamageEngine:
         radial_status_input: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Compute steady-state status DoT DPS, breakdown, Slash vs non-Slash split, per-faction DoTs, and forced bleeds."""
-        from scripts.damage_formulas import FACTION_MODIFIERS, bleed_tick, hm_crit_avg, status_dot_dps
 
         status_damage_sum = sum(
             float(m.get('status_damage') or 0.0) for m in mod_objs if m.get('name') != 'Riven Mod'
@@ -595,7 +609,6 @@ class WarframeDamageEngine:
         vigilante_chance: float = 0.0,
     ) -> Dict[str, float]:
         """Weak point hits: the 3x weak point base, then the 2x headcrit on crit tiers only."""
-        from scripts.damage_formulas import headcrit_avg_mult, weak_point_multiplier
 
         wp_mult = weak_point_multiplier(3.0, wp_damage, headshot_bonus, is_headshot=True)
         cc_wp = max(0.0, final_cc + base_cc * wp_crit_chance)
@@ -655,7 +668,6 @@ class WarframeDamageEngine:
         buff_flat_sc: float = 0.0,
     ) -> Optional[Dict[str, Any]]:
         """Evaluate Incarnon attack (plus paired Incarnon AoE, Evolutions II-V, Attrition, and beam DoTs)."""
-        from scripts.damage_formulas import average_crit_mult
 
         inc = w_meta.get('incarnon_attack')
         if not inc or not isinstance(inc, dict):
@@ -809,7 +821,6 @@ class WarframeDamageEngine:
     ) -> Dict[str, Any]:
         """Metrics from DB base stats, mods and riven. left_stats carries only the Valence Bonus (valence_*)
         and the melee rows heavy_damage, charge_time and slam_damage."""
-        from scripts.damage_formulas import average_crit_mult, effective_fire_rate, shooting_proportion, status_tick_damage, status_proc_total_damage
 
         all_mods = self._prepare_mods(w_meta, mod_objs or [], keep_incompatible=True)
         incompatible_mods = [m.get('name') for m in all_mods if not m.get('_compatible', True)]
@@ -1192,7 +1203,6 @@ class WarframeDamageEngine:
         riven_stats: Optional[Dict[str, float]] = None,
         target_faction: Optional[str] = None,
     ) -> Dict[str, Any]:
-        from scripts.damage_formulas import average_crit_mult, effective_fire_rate, shooting_proportion, status_tick_damage, status_proc_total_damage
 
         prepared = self._prepare_mods(w_meta, mod_objs or [])
         # The riven slot marker stays in for compute_metrics: its slot decides where riven elements combine.
@@ -1617,7 +1627,6 @@ class WarframeDamageEngine:
         *,
         first_attack_only: bool = False,
     ) -> Optional[Dict[str, Any]]:
-        from scripts.damage_formulas import FACTION_MODIFIERS, combine_elements, faction_multipliers
 
         if not dist or sum(dist.values()) <= 0.0:
             return None
