@@ -11,17 +11,18 @@ Features:
 """
 
 import argparse
+import ast
 import json
-import os
 import re
 import stat
 import subprocess
 import sys
+import textwrap
 import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 
 class LocalPipelineRunner:
@@ -395,8 +396,6 @@ class LocalPipelineRunner:
 
         is_python = self.profile.get("language") == "python" or self.profile.get("default_ext") == ".py"
         if is_python:
-            import ast
-            import textwrap
             cleaned_method = textwrap.dedent(new_method_code.strip())
             classes = [node for node in ast.parse(original_content).body if isinstance(node, ast.ClassDef)]
             if classes:

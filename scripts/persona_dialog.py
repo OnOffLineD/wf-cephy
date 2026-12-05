@@ -5,7 +5,7 @@ from typing import Optional
 
 try:
     from PyQt6.QtWidgets import (
-        QDialog, QRadioButton, QButtonGroup, QTextEdit, QPushButton,
+        QRadioButton, QButtonGroup, QTextEdit, QPushButton,
         QVBoxLayout, QHBoxLayout, QLabel, QFrame, QApplication,
         QTabWidget, QWidget, QLineEdit, QFileDialog, QSpinBox, QComboBox, QCheckBox
     )
@@ -13,7 +13,7 @@ try:
     from PyQt6.QtGui import QIcon, QPainter, QPen
 except ImportError:
     from PySide6.QtWidgets import (
-        QDialog, QRadioButton, QButtonGroup, QTextEdit, QPushButton,
+        QRadioButton, QButtonGroup, QTextEdit, QPushButton,
         QVBoxLayout, QHBoxLayout, QLabel, QFrame, QApplication,
         QTabWidget, QWidget, QLineEdit, QFileDialog, QSpinBox, QComboBox, QCheckBox
     )
@@ -328,9 +328,35 @@ class OrdisPersonaDialog(FramelessDialog):
         self.tab_widget.tabBar().hide()
         card_layout.addWidget(self.tab_widget)
 
-        # -------------------------------------------------------------
-        # TAB 1: 세팔론 오디스 성격 커스터마이징
-        # -------------------------------------------------------------
+        self._build_persona_tab()
+        self._build_model_tab()
+
+        # Two-way sync: morphing bar <-> QTabWidget (indices/icons/texts stay owned by tab_widget)
+        self.morphing_tab_bar.add_tab("성격 및 페르소나", icon_name="persona")
+        self.morphing_tab_bar.add_tab("AI 엔진 & 모델", icon_name="model")
+        self.morphing_tab_bar.tab_changed.connect(self.tab_widget.setCurrentIndex)
+        self.tab_widget.currentChanged.connect(self._on_tab_widget_changed)
+        self.morphing_tab_bar.switch_tab(self.tab_widget.currentIndex())
+
+        card_layout.addLayout(self._build_action_buttons())
+
+        root_layout.addWidget(main_card)
+
+        # Initialize current persona state
+        current_mode = self.persona_manager.get_mode()
+        mode_map = {
+            "random": self.radio_random,
+            "caretaker": self.radio_caretaker,
+            "glitch": self.radio_glitch,
+            "tactical": self.radio_tactical,
+            "custom": self.radio_custom
+        }
+        target_btn = mode_map.get(current_mode, self.radio_random)
+        target_btn.setChecked(True)
+        self.on_mode_changed()
+
+    def _build_persona_tab(self):
+        """Tab 1: Cephalon Ordis personality (mode radios, preview, custom prompt)."""
         persona_tab = QWidget()
         pt_layout = QVBoxLayout(persona_tab)
         pt_layout.setContentsMargins(12, 12, 12, 12)
@@ -413,9 +439,8 @@ class OrdisPersonaDialog(FramelessDialog):
 
         self.tab_widget.addTab(persona_tab, self._tab_icon("persona"), "성격 및 페르소나")
 
-        # -------------------------------------------------------------
-        # TAB 2: AI 엔진(로컬 llama.cpp / Ollama / 외부 API) & 모델 설정
-        # -------------------------------------------------------------
+    def _build_model_tab(self):
+        """Tab 2: AI engine (bundled llama.cpp / Ollama / hosted API), model, context and GPU settings."""
         model_tab = QWidget()
         mt_layout = QVBoxLayout(model_tab)
         mt_layout.setContentsMargins(14, 14, 14, 14)
@@ -595,16 +620,8 @@ class OrdisPersonaDialog(FramelessDialog):
         self._show_provider(saved_provider)
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
 
-        # Two-way sync: morphing bar <-> QTabWidget (indices/icons/texts stay owned by tab_widget)
-        self.morphing_tab_bar.add_tab("성격 및 페르소나", icon_name="persona")
-        self.morphing_tab_bar.add_tab("AI 엔진 & 모델", icon_name="model")
-        self.morphing_tab_bar.tab_changed.connect(self.tab_widget.setCurrentIndex)
-        self.tab_widget.currentChanged.connect(self._on_tab_widget_changed)
-        self.morphing_tab_bar.switch_tab(self.tab_widget.currentIndex())
-
-        # -------------------------------------------------------------
-        # 3. Bottom Action Buttons (Save & Apply / Cancel)
-        # -------------------------------------------------------------
+    def _build_action_buttons(self) -> QHBoxLayout:
+        """Bottom row: Cancel and Save & Apply."""
         btn_box = QHBoxLayout()
         btn_box.setSpacing(12)
 
@@ -662,22 +679,7 @@ class OrdisPersonaDialog(FramelessDialog):
         btn_box.addStretch()
         btn_box.addWidget(self.btn_cancel)
         btn_box.addWidget(self.btn_save)
-        card_layout.addLayout(btn_box)
-
-        root_layout.addWidget(main_card)
-
-        # Initialize current persona state
-        current_mode = self.persona_manager.get_mode()
-        mode_map = {
-            "random": self.radio_random,
-            "caretaker": self.radio_caretaker,
-            "glitch": self.radio_glitch,
-            "tactical": self.radio_tactical,
-            "custom": self.radio_custom
-        }
-        target_btn = mode_map.get(current_mode, self.radio_random)
-        target_btn.setChecked(True)
-        self.on_mode_changed()
+        return btn_box
 
     @staticmethod
     def _tab_icon(icon_name) -> QIcon:

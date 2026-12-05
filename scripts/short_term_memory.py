@@ -1,4 +1,6 @@
+import re
 import threading
+import time
 from typing import List
 
 # Measured on the bundled model: Korean prompts cost about 0.6 tokens per character.
@@ -31,7 +33,6 @@ class ShortTermMemory:
             self._prune_turns()
 
     def _get_timestamp(self) -> float:
-        import time
         return time.time()
 
     def _prune_turns(self):
@@ -56,7 +57,6 @@ class ShortTermMemory:
             return context.strip()
 
     def get_recent_keywords(self) -> List[str]:
-        import re
         stop_words = {'어떻게', '알려줘', '알려', '뭐야', '해', '이거', '그거', '저거', '어때', '좀', '추천', '세팅', '모딩', '알려주',
                       # Question and command words, so only the topic's nouns are left to carry over.
                       '어디서', '어디', '나와', '나와요', '나오', '나오나', '나옴', '드랍', '드롭', '얻어', '얻는', '파밍',

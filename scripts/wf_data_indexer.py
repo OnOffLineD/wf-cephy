@@ -2,6 +2,10 @@ import os
 import json
 from typing import Dict, Any, Optional, List, Tuple
 import re
+
+from rapidfuzz import fuzz
+
+from scripts.jamo_matcher import decompose_hangul
 from scripts.path_config import game_data_file, get_path
 from scripts.innate_traits import get_incarnon_data
 
@@ -782,8 +786,6 @@ class WFDataIndexer:
 
     def match_weapon_strict(self, query: str, min_ratio: float = 88.0) -> Optional[Dict[str, Any]]:
         """For chat text, where a loose match turns everyday words into weapons. OCR uses fuzzy_match_weapon."""
-        from scripts.jamo_matcher import decompose_hangul
-        from rapidfuzz import fuzz
 
         key = query.lower().replace(' ', '')
         if key in self.weapons_index:
@@ -844,8 +846,6 @@ class WFDataIndexer:
 
         # 2. Fuzzy Jamo matching across weapons_index
         try:
-            from scripts.jamo_matcher import decompose_hangul
-            from rapidfuzz import fuzz
             clean_joined = ''.join(words)
             if len(clean_joined) >= 2:
                 decomp_in = decompose_hangul(clean_joined)
