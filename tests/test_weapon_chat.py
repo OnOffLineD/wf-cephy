@@ -1,3 +1,4 @@
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -6,7 +7,7 @@ import requests
 from scripts.build_store import BuildStore
 from scripts.llm_orchestrator import LLMOrchestrator
 from scripts.screen_mod_analyzer import ScreenModAnalyzer
-from scripts.weapon_chat import FOCUS_TTL_TURNS, WeaponChat
+from scripts.weapon_chat import CANCEL, FOCUS_TTL_TURNS, WeaponChat
 
 TORID_SETUP = "토리드에 서레이션, 스플릿 체임버, 바이탈 센스, 포인트 스트라이크 꼈어"
 
@@ -134,3 +135,112 @@ def test_particles_decide_add_or_remove(orc):
     mentions = chat.find_mods(text, w_meta)
     assert [m["name"] for m in mentions] == ["Serration", "Heavy Caliber"]
     assert chat._roles(text, mentions) == ["remove", "add"]
+
+
+def test_ab_comparison_separates_both_options_and_applies_choice(orc):
+    res = orc.chat("토리드 1안: 세레, 스챔, 바센, 포스 vs 2안: 세레, 스챔, 해머 샷, 헤비 칼리버 뭐가 더 DPS 높아?")
+    assert res["type"] == "BUILD_COMPARE"
+    assert res["weapon"] == "Torid"
+    opts = orc.weapon_chat.pending_compare["options"]
+    assert set(opts[0]["slots"].values()) == {"Serration", "Split Chamber", "Vital Sense", "Point Strike"}
+    assert set(opts[1]["slots"].values()) == {"Serration", "Split Chamber", "Hammer Shot", "Heavy Caliber"}
+    assert "1안" in res["report"] and "2안" in res["report"] and "승자:" in res["report"]
+
+    applied = orc.chat("1안 적용해줘")
+    assert applied["type"] == "BUILD_DRAFT"
+    assert focus_mods(orc) == {"Serration", "Split Chamber", "Vital Sense", "Point Strike"}
+
+
+def test_candidate_branch_comparison_on_saved_build(orc):
+    orc.diagnoser.build_store.save_build({
+        "weapon": "Boar Prime", "kr_name": "보어 프라임", "category": "Primary",
+        "slots": {"R1_C1": "Galvanized Hell", "R1_C2": "Ravage", "R1_C3": "Toxic Barrage", "R2_C1": "Primed Point Blank"},
+        "arcane": None, "panel": {}, "panel_has_riven": False, "panel_riven": None,
+        "panel_removed": [], "riven": None, "extra": [],
+    })
+    res = orc.chat("내 보어 프라임에서 래비지 빼고 프라임드 래비지 넣는 거랑 블레이즈 넣는 거 중 뭐가 더 세?")
+    assert res["type"] == "BUILD_COMPARE"
+    assert res["weapon"] == "Boar Prime"
+    opts = orc.weapon_chat.pending_compare["options"]
+    m1, m2 = set(opts[0]["slots"].values()), set(opts[1]["slots"].values())
+    assert "Primed Ravage" in m1 and "Blaze" not in m1 and "Ravage" not in m1
+    assert "Blaze" in m2 and "Primed Ravage" not in m2 and "Ravage" not in m2
+
+    saved = orc.weapon_chat.apply_option(0)
+    assert saved["type"] == "BUILD_SAVED"
+    assert "Primed Ravage" in set(orc.diagnoser.build_store.get_build("Boar Prime")["slots"].values())
+
+
+def test_primed_prefix_does_not_hijack_focused_weapon_and_follows_up(orc):
+    orc.diagnoser.build_store.save_build({
+        "weapon": "Boar Prime", "kr_name": "보어 프라임", "category": "Primary",
+        "slots": {"R1_C1": "Galvanized Hell", "R1_C2": "Ravage", "R1_C3": "Toxic Barrage", "R2_C1": "Primed Point Blank"},
+        "arcane": None, "panel": {}, "panel_has_riven": False, "panel_riven": None,
+        "panel_removed": [], "riven": None, "extra": [],
+    })
+    assert orc.chat("내 보어 프라임 뭐 꼈어?")["type"] == "BUILD_QUERY"
+    swap = orc.chat("거기서 래비지 빼고 프라임드 래비지 넣으면?")
+    assert swap["type"] == "BUILD_WHATIF"
+    assert swap["weapon"] == "Boar Prime"
+    follow = orc.chat("그럼 상태이상은 어떻게 돼?")
+    assert follow["type"] == "WEAPON_TALK" and follow["weapon"] == "Boar Prime"
+    assert "상태이상" in follow["report"]
+
+
+@pytest.mark.parametrize("phrase", [
+    "취소해줘", "취소해 줘", "취소할게요", "음 그냥 취소할게", "아니 됐어",
+    "그냥 둘게", "안 바꿀래", "원래대로 돌려줘", "됐어 그냥", "아니요 됐어요",
+])
+def test_conversational_cancel_and_element_combo_followups(orc, phrase):
+    orc.chat(TORID_SETUP)
+    orc.chat("바이탈 센스 빼고 해머 샷 넣으면?")
+    cancel = orc.chat(phrase)
+    assert cancel["type"] == "WEAPON_TALK"
+    assert orc.weapon_chat.pending is None
+    assert "Vital Sense" in focus_mods(orc)
+
+    elems = orc.chat("아까 맞춘 구성에 속성 뭐 붙어있어?")
+    assert elems["type"] == "WEAPON_TALK" and "독성" in elems["report"]
+
+    viral = orc.chat("거기에 바이러스 만들려면 뭐 넣어야 해?")
+    assert viral["type"] == "WEAPON_TALK" and "냉기" in viral["report"]
+
+
+def test_saved_build_can_be_evaluated_for_mission_and_guides_stay_guide(orc):
+    orc.diagnoser.build_store.save_build({
+        "weapon": "Corinth Prime", "kr_name": "코린트 프라임", "category": "Primary",
+        "slots": {"R1_C1": "Primed Point Blank", "R1_C2": "Hell's Chamber"},
+        "arcane": None, "panel": {}, "panel_has_riven": False, "panel_riven": None,
+        "panel_removed": [], "riven": None, "extra": [],
+    })
+    res = orc.chat("그거 내 코린트 프라임 들고 가도 될까?")
+    assert res["type"] == "WEAPON_TALK" and res["weapon"] == "Corinth Prime"
+    orc.chat(TORID_SETUP)
+    assert orc.chat("이 빌드로 집정관 가도 될까?")["type"] == "WEAPON_TALK"
+    assert orc.chat("이거 두비리 공략 알려줘")["type"] == "GUIDE"
+    assert orc.chat("토리드 만들려면 뭐 필요해?")["type"] != "WEAPON_TALK"
+    assert orc.chat("그거 만들려면 뭐 필요해?")["type"] != "WEAPON_TALK"
+    assert orc.chat("그리니어 약점 속성 뭐야?")["type"] == "GUIDE"
+    assert orc.chat("상태이상 종류 뭐 있어?")["type"] == "GUIDE"
+
+
+def test_explicit_ab_with_removals_preserves_base_build(orc):
+    orc.diagnoser.build_store.save_build({
+        "weapon": "Boar Prime", "kr_name": "보어 프라임", "category": "Primary",
+        "slots": {"R1_C1": "Galvanized Hell", "R1_C2": "Ravage", "R1_C3": "Toxic Barrage", "R2_C1": "Primed Point Blank"},
+        "arcane": None, "panel": {}, "panel_has_riven": False, "panel_riven": None,
+        "panel_removed": [], "riven": None, "extra": [],
+    })
+    res = orc.chat("보어 프라임 1안: 래비지 빼고 블레이즈 vs 2안: 래비지 빼고 프라임드 래비지 비교해줘")
+    assert res["type"] == "BUILD_COMPARE" and res["weapon"] == "Boar Prime"
+    opts = orc.weapon_chat.pending_compare["options"]
+    m1, m2 = set(opts[0]["slots"].values()), set(opts[1]["slots"].values())
+    assert {"Galvanized Hell", "Toxic Barrage", "Primed Point Blank", "Blaze"} == m1
+    assert {"Galvanized Hell", "Toxic Barrage", "Primed Point Blank", "Primed Ravage"} == m2
+
+
+def test_cancel_regex_has_no_redos_on_repeated_fillers():
+    t0 = time.perf_counter()
+    assert CANCEL.match("음" * 1000 + "x") is None
+    assert CANCEL.match("음 " * 500 + "x") is None
+    assert time.perf_counter() - t0 < 0.2

@@ -1125,6 +1125,11 @@ class OrdisCompanionApp(QWidget):
                     action_obj = {'buttons': [('💾 이 빌드 저장', lambda: self._weapon_chat_button('save_focus'), True)]}
                 if res.get('type') == 'BUILD_WHATIF':
                     action_obj = {'buttons': [('✅ 이 구성 적용', lambda: self._weapon_chat_button('apply_pending'), True)]}
+                if res.get('type') == 'BUILD_COMPARE':
+                    action_obj = {'buttons': [
+                        ('✅ 1안 적용', lambda: self._weapon_chat_button('apply_option', 0), True),
+                        ('✅ 2안 적용', lambda: self._weapon_chat_button('apply_option', 1), True),
+                    ]}
                 if res.get('type') == 'BUILD_SAVED':
                     self.build_saved_signal.emit()
                 if res.get('type') == 'RIVEN_CLARIFIED':
@@ -1140,10 +1145,10 @@ class OrdisCompanionApp(QWidget):
 
         threading.Thread(target=get_response, daemon=True).start()
 
-    def _weapon_chat_button(self, step: str):
+    def _weapon_chat_button(self, step: str, *args):
         """Save or apply buttons under a weapon-talk reply. Runs on the UI thread."""
         with self._diagnoser_lock:
-            res = getattr(self.orchestrator.weapon_chat, step)()
+            res = getattr(self.orchestrator.weapon_chat, step)(*args)
         if res.get('type') == 'BUILD_SAVED':
             self.refresh_build_page()
         action = {'buttons': [('💾 이 빌드 저장', lambda: self._weapon_chat_button('save_focus'), True)]} if res.get('type') == 'BUILD_DRAFT' else None
