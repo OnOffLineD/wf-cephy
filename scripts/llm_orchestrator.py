@@ -15,6 +15,7 @@ from scripts.persona_manager import PersonaManager
 from scripts.emotion_parser import EmotionParser
 from scripts.update_game_data import GameDataUpdater, format_report
 from scripts.weapon_chat import WeaponChat
+from scripts.world_state_tracker import WorldStateTracker, parse_world_state
 
 LLM_LOADING_MESSAGE = "대화 엔진을 메모리에 적재 중입니다. 잠시 후 다시 말씀해 주십시오, 오퍼레이터님."
 
@@ -116,6 +117,43 @@ TODO_STRONG_MARKERS = ('숙제', '할 일', '할일', '체크리스트', '목록
                        '해야지', '돌아야지', '깨야지', '다 했', '다했', '끝냈', '완료했', '클리어했', '다 돌았', '돌았어', '깼어')
 # A direct order to add ("추가해줘", "등록해") is carried out at once; "~해야겠다" still gets a confirm button.
 TODO_EXPLICIT_ADD = re.compile(r'(추가|등록|넣어|적어)\s*(해|줘|하자|주세요)')
+# Plain reports and orders about an existing item; parsed by rule first so a failed model call can't turn them into a guide.
+TODO_EXPLICIT_DONE = re.compile(r'(다\s*깼|깼어|완료\s*했|완료\s*[.!~]*$|클리어\s*했|다\s*했|다\s*돌았|끝냈)')
+TODO_EXPLICIT_DELETE = re.compile(r'(삭제|지워|목록에서\s*빼)\s*(해\s*)?(줘|주세요|줄래)?\s*[.!~]*$')
+
+# Live world state ("지금 지구 어때", "이번 주 집정관 누구야?"), answered from WorldStateTracker, not the guide docs.
+WORLD_TOPIC_PATTERNS = (
+    ('cetus', re.compile(r'지구|시터스|아이돌론|에이돌론|평원|낮\s*(이야|이에요|인가|인지|이냐|밤)|밤\s*(이야|이에요|인가|인지|이냐|낮)')),
+    ('duviri', re.compile(r'두비리|나선|순회\s*워프')),
+    ('sortie', re.compile(r'출격|소티')),
+    ('archon', re.compile(r'집정관|아콘')),
+    ('incarnon', re.compile(r'인카논')),
+    # '바로' is also "right away", so only the trader's name or a bare question counts.
+    ('void_trader', re.compile(r'키\s*티어|보이드\s*상인|(^|\s)바로\s*(는|가|도|키|왔|언제|어디|$|\?)')),
+    ('all', re.compile(r'현황|월드\s*(상태|이벤트)')),
+)
+WORLD_TOPIC_LABELS = {'cetus': '아이돌론 사냥', 'duviri': '두비리', 'sortie': '출격', 'archon': '집정관',
+                      'incarnon': '인카논', 'void_trader': '바로 키티어'}
+WORLD_NOW = re.compile(r'지금|오늘|현재|이번\s*주|금주|요즘|실시간')
+# "왔어?" asks about the trader; "끝내고 왔지" reports a run.
+WORLD_ARRIVED = r'왔(어|냐|니|나|어요)\s*[?.!~]*$'
+WORLD_STATE_WORDS = re.compile(r'나선|순회|낮|밤|현황|와\s*있|언제\s*와|도착|남았|남은\s*시간|몇\s*시간|' + WORLD_ARRIVED)
+WORLD_ASK = re.compile(r'\?|뭐|뭘|무슨|누구|어때|어떤|언제|몇|알려|보여|있어|이야|이에요|인가|인지|이냐|어디|(은|는|냐)\s*$|' + WORLD_ARRIVED)
+# Guide questions about the same topics ("두비리 공략", "집정관 약점") stay with the guide.
+WORLD_NOT = re.compile(r'공략|어떻게|어케|방법|추천|약점|패턴|보상|얻|파밍|빌드|세팅|모딩|스펙|팁|조건|드랍|드롭|선행|퀘스트|(?<!키)(?<!키 )티어|설명|좋은|뭐가\s*좋')
+# A short follow-up ("그럼 두비리는?") within this many turns of a world answer is about the world too.
+WORLD_FOLLOW_UP_TURNS = 3
+WORLD_FOLLOW_UP_MAX_CHARS = 20
+CHECKLIST_WORDS = re.compile(r'숙제|할\s*일|체크\s*리스트')
+CHECKLIST_ASK = re.compile(r'남은|남았|뭐|뭘|몇|목록|현황|보여|알려|어디까지|있어|\?')
+# "그럼 쿠바 그리니어는?", "그 중에서 제일 센 건?": the topic comes from the last turn.
+FOLLOW_UP_START = re.compile(r'^\s*(그럼|그러면|그리고|그\s*중에?서?|그중에?서?|그건)(?=\s|$)')
+FOLLOW_UP_FILLERS = ('그럼', '그러면', '그리고', '그중', '그중에', '그중에서', '그건', '지금', '혹시')
+# What was asked about carries over; a faction named in the follow-up replaces the old one.
+FOLLOW_UP_ASPECTS = ('무기', '약점', '공략', '보상', '빌드', '파밍', '스펙', '패턴', '드랍', '세팅', '모딩', '속성', '티어', '워프레임')
+FOLLOW_UP_FACTIONS = ('코퍼스', '그리니어', '인페', '센티언트', '오로킨', '쿠바', '머머', '나르메르')
+LIVE_CONTEXT_MAX_CHARS = 250
+LIVE_CONTEXT_MAX_BUILDS = 5
 
 # [Step 1] 1-Token 도메인 분류를 위한 GBNF 문법 제약 (출력 토큰을 3가지 도메인 중 하나로만 강제)
 INTENT_GRAMMAR = 'root ::= "GUIDE" | "SMALLTALK" | "TODO"'
@@ -323,7 +361,8 @@ class LLMOrchestrator:
 
             context = self.memory.get_context_for_prompt()
             focus = self.weapon_chat.focus_hint()
-            background = "\n".join(p for p in (f"[최근 대화 기록]\n{context}" if context else "", focus or "") if p)
+            live = self._live_context_block()
+            background = "\n".join(p for p in (f"[최근 대화 기록]\n{context}" if context else "", focus or "", live) if p)
             user_prompt = f"{background}\n\n오퍼레이터: {user_text}" if background else user_text
 
             # 3. LLM call with Ordis persona
@@ -397,7 +436,7 @@ class LLMOrchestrator:
                 self.rag_retriever.build_index(force_rebuild=True)
                 return '오퍼레이터님! rules/wiki_docs 공략 데이터베이스를 최신 상태로 리로드 완료했습니다!'
 
-            chunks = self.rag_retriever.retrieve(user_query, top_k=GUIDE_MAX_CHUNKS)
+            chunks = self.rag_retriever.retrieve(self._follow_up_query(user_query), top_k=GUIDE_MAX_CHUNKS)
             if not chunks:
                 return NO_DATA_REPLY
 
@@ -480,6 +519,8 @@ class LLMOrchestrator:
 
     def chat(self, user_query: str) -> Dict[str, Any]:
             self.weapon_chat.tick()
+            # Counts messages, so a follow-up can tell how long ago the last world answer was.
+            self._chat_turn = getattr(self, '_chat_turn', 0) + 1
             # 1. Check for memory commands
             if user_query.startswith(('/메모리', '/컨텍스트')):
                 if '초기화' in user_query or '리셋' in user_query:
@@ -542,6 +583,11 @@ class LLMOrchestrator:
                 report = self.chat_guide(user_query)
                 return {'type': 'GUIDE', 'report': report}
 
+            # Live world state and the checklist come from the tracker, before weapon talk can take "출격은?".
+            status_answer = self._answer_checklist_query(user_query) or self._answer_world_query(user_query)
+            if status_answer:
+                return status_answer
+
             # Setting up a build in chat, trying a mod swap, applying or saving it. Before the saved-build
             # questions, since "토리드에 서레이션 꼈어" lists a build rather than asking what is equipped.
             weapon_command = self._weapon_chat_step('handle_command', user_query)
@@ -569,6 +615,8 @@ class LLMOrchestrator:
                 recent_kws = ([focus] if focus else []) + [k for k in self.memory.get_recent_keywords() if k != focus]
                 if recent_kws:
                     search_query = f"{user_query} {' '.join(recent_kws[:2])}"
+            else:
+                search_query = self._follow_up_query(user_query)
 
             retrieved = self.rag_retriever.retrieve(search_query, top_k=GUIDE_MAX_CHUNKS)
             top_score = retrieved[0].get('score', 0.0) if retrieved else 0.0
@@ -633,11 +681,16 @@ class LLMOrchestrator:
         if tracker is None:
             return None
         explicit_add = bool(TODO_EXPLICIT_ADD.search(query))
-        if explicit_add:
+        if explicit_add or TODO_EXPLICIT_DONE.search(query) or TODO_EXPLICIT_DELETE.search(query):
             # A plain order is parsed by rule first: it works offline and fills a left-out target from the last topic.
-            done = tracker.process_chat_todo_command(query, context_keyword=self._recent_topic())
-            if done and done.get('action') == 'ADD':
+            done = tracker.process_chat_todo_command(query, context_keyword=self._world_topic_keyword() or self._recent_topic())
+            if done and done.get('action') in ('ADD', 'COMPLETE'):
                 reply = {'type': 'TODO_DONE', 'report': done['message'], 'action': done['action'], 'mood': 'happy', 'intensity': 2}
+                self.memory.add_turn(query, reply['report'])
+                return reply
+            if done and done.get('action') == 'DELETE_CONFIRM':
+                reply = {'type': 'TODO_CONFIRM', 'tool': 'delete_todo', 'item_id': done['item_id'], 'task': done['task'],
+                         'report': done['message'], 'mood': 'worried', 'intensity': 1}
                 self.memory.add_turn(query, reply['report'])
                 return reply
         plan = tracker.plan_todo_tool(self.resolve_domain_tool('TODO', query))
@@ -669,6 +722,124 @@ class LLMOrchestrator:
         """The last topic as a short name ("신스 디컨스트럭트"), for orders that leave their target out."""
         kws = self.memory.get_recent_keywords()
         return ' '.join(kws[:2]) if kws else None
+
+    def _world_tracker(self):
+        return getattr(self, 'world_tracker', None) or getattr(self, 'todo_tracker', None)
+
+    def _world_topic_keyword(self) -> Optional[str]:
+        """'출격' right after "오늘 출격 뭐야?", so "그거 숙제에 넣어줘" adds what was just asked about."""
+        last = getattr(self, '_last_world_turn', None)
+        if not last or last['turn'] != getattr(self, '_chat_turn', 0) - 1:
+            return None
+        named = [t for t in last['topics'] if t in WORLD_TOPIC_LABELS]
+        return WORLD_TOPIC_LABELS[named[0]] if named else None
+
+    @staticmethod
+    def _is_todo_order(q: str) -> bool:
+        return bool(TODO_EXPLICIT_ADD.search(q) or TODO_EXPLICIT_DONE.search(q) or TODO_EXPLICIT_DELETE.search(q))
+
+    def _world_query_topics(self, query: str) -> Optional[list]:
+        q = query.strip().lower()
+        if not q or WORLD_NOT.search(q) or self._is_todo_order(q) or not WORLD_ASK.search(q):
+            return None
+        topics = [name for name, pattern in WORLD_TOPIC_PATTERNS if pattern.search(q)]
+        if not topics:
+            return None
+        last = getattr(self, '_last_world_turn', None)
+        follow_up = (last is not None and len(q) <= WORLD_FOLLOW_UP_MAX_CHARS
+                     and getattr(self, '_chat_turn', 0) - last['turn'] <= WORLD_FOLLOW_UP_TURNS)
+        if 'all' in topics or WORLD_NOW.search(q) or WORLD_STATE_WORDS.search(q) or follow_up:
+            return topics
+        return None
+
+    def _world_events(self, allow_fetch: bool) -> Dict[str, Any]:
+        """The tracker's events (cached unless allow_fetch); without one, the Cetus estimate alone."""
+        tracker = self._world_tracker()
+        getter = getattr(tracker, 'get_live_events', None)
+        if callable(getter):
+            try:
+                events = getter(max_age_sec=120.0, allow_fetch=allow_fetch)
+                if isinstance(events, dict):
+                    return events
+            except Exception as e:
+                print(f"[WorldState] live events failed: {e}")
+        events = parse_world_state({})
+        events.update(stale=[], offline=True)
+        return events
+
+    def _answer_world_query(self, user_query: str) -> Optional[Dict[str, Any]]:
+        topics = self._world_query_topics(user_query)
+        if not topics:
+            return None
+        events = self._world_events(allow_fetch=True)
+        body = WorldStateTracker.format_world_chat(events, None if 'all' in topics else topics)
+        lead = ("오퍼레이터님, 실시간 서버에 닿지 않아 마지막 기록과 추정치로 말씀드립니다." if events.get('offline')
+                else "오퍼레이터님, 성계 현황을 확인했습니다.")
+        report = f"{lead}\n{body}"
+        self._last_world_turn = {'turn': getattr(self, '_chat_turn', 0), 'topics': topics}
+        self.memory.add_turn(user_query, report)
+        return {'type': 'WORLD_STATUS', 'report': report, 'topics': topics, 'mood': 'tactical', 'intensity': 1}
+
+    def _answer_checklist_query(self, user_query: str) -> Optional[Dict[str, Any]]:
+        q = user_query.strip().lower()
+        if not CHECKLIST_WORDS.search(q) or not CHECKLIST_ASK.search(q) or self._is_todo_order(q) or WORLD_NOT.search(q):
+            return None
+        tracker = self._world_tracker()
+        try:
+            report = tracker.format_checklist_status() if tracker is not None else None
+        except Exception as e:
+            print(f"[Checklist] status failed: {e}")
+            report = None
+        if not isinstance(report, str) or not report:
+            report = "📋 숙제 목록을 아직 불러오지 못했습니다. 숙제 탭을 한 번 열어 주십시오."
+        report = f"오퍼레이터님, 숙제 현황입니다.\n{report}"
+        self.memory.add_turn(user_query, report)
+        return {'type': 'CHECKLIST_STATUS', 'report': report, 'mood': 'tactical', 'intensity': 1}
+
+    def _live_context_block(self) -> str:
+        """Cached world state, what is left to do and the saved weapons, in a few lines; never fetches."""
+        parts = []
+        tracker = self._world_tracker()
+        if tracker is not None:
+            try:
+                brief = WorldStateTracker.format_world_brief(self._world_events(allow_fetch=False))
+                if brief:
+                    parts.append(f"현황: {brief}")
+                todo = tracker.format_checklist_status(short=True)
+                if isinstance(todo, str) and todo:
+                    parts.append(f"남은 숙제: {todo}")
+            except Exception as e:
+                print(f"[LiveContext] tracker failed: {e}")
+        store = getattr(getattr(self, 'diagnoser', None), 'build_store', None)
+        if isinstance(store, BuildStore):
+            try:
+                names = [b.get('kr_name') or b.get('weapon') for b in store.list_builds()[:LIVE_CONTEXT_MAX_BUILDS]]
+                if any(names):
+                    parts.append("저장 빌드: " + ", ".join(n for n in names if n))
+            except Exception as e:
+                print(f"[LiveContext] builds failed: {e}")
+        if not parts:
+            return ""
+        header = "[실시간 맥락]"
+        # Each line gets its share, so a long checklist can't push the saved builds out.
+        share = (LIVE_CONTEXT_MAX_CHARS - len(header)) // len(parts) - 1
+        lines = [p if len(p) <= share else p[:share - 1] + "…" for p in parts]
+        return "\n".join([header] + lines)[:LIVE_CONTEXT_MAX_CHARS]
+
+    def _follow_up_query(self, query: str) -> str:
+        """Adds the last turn's topic words to a follow-up like "그럼 쿠바 그리니어는?"; other queries pass unchanged."""
+        if not FOLLOW_UP_START.search(query):
+            return query
+        names_faction = any(f in query for f in FOLLOW_UP_FACTIONS)
+        extra = []
+        for kw in self.memory.get_recent_keywords():
+            kw = re.sub(r'(은|는|이|가|을|를|에서|에|의|도|으로|로)$', '', kw) if len(kw) > 2 else kw
+            if (len(kw) < 2 or kw in FOLLOW_UP_FILLERS or kw in query or kw in extra
+                    or (names_faction and any(f in kw for f in FOLLOW_UP_FACTIONS))):
+                continue
+            extra.append(kw)
+        extra.sort(key=lambda kw: not any(a in kw for a in FOLLOW_UP_ASPECTS))
+        return f"{query} {' '.join(extra[:2])}" if extra else query
 
     @staticmethod
     def _looks_like_weapon_answer(query: str) -> bool:
@@ -803,6 +974,10 @@ class LLMOrchestrator:
             return 'SMALLTALK'
 
         is_question = any(q in q_lower for q in QUESTION_WORDS)
+        # "출격 다 깼어", "아르키메디아 숙제 삭제해줘" report on or remove a checklist item even next to a game word.
+        explicit_order = '빌드' not in q_lower and (TODO_EXPLICIT_DONE.search(q_lower) or TODO_EXPLICIT_DELETE.search(q_lower))
+        if explicit_order and not is_question:
+            return 'TODO'
         if any(m in q_lower for m in TODO_MARKERS) and not is_question:
             # Next to a game topic only a checklist-only marker or a direct add order makes it a TODO.
             if not game_topic or TODO_EXPLICIT_ADD.search(q_lower) or any(m in q_lower for m in TODO_STRONG_MARKERS):

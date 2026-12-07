@@ -114,6 +114,36 @@ def test_failed_endpoint_falls_back_to_last_good(tmp_path):
     assert "sortie" in ev["stale"]
 
 
+def test_live_events_are_cached_and_never_fetched_when_not_allowed(tmp_path):
+    tracker = WorldStateTracker(data_file=str(tmp_path / "c.json"))
+    calls = []
+    tracker._fetch_endpoint = lambda ep: calls.append(ep) or RAW[ep]
+    assert tracker.get_live_events(allow_fetch=False)["cetus"]["estimated"] is True
+    assert calls == []
+    assert tracker.get_live_events()["archon"]["boss"] == "집정관 보리얼"
+    fetched = len(calls)
+    assert tracker.get_live_events(max_age_sec=120)["sortie"]["boss"] == "Raptor"
+    assert tracker.get_live_events(allow_fetch=False)["sortie"]["boss"] == "Raptor"
+    assert len(calls) == fetched
+
+
+def test_live_events_survive_a_failing_fetch(tmp_path):
+    tracker = WorldStateTracker(data_file=str(tmp_path / "c.json"))
+    tracker.fetch_live_events = lambda: (_ for _ in ()).throw(RuntimeError("down"))
+    events = tracker.get_live_events()
+    assert events["offline"] is True and events["cetus"]["state"] in ("낮", "밤")
+
+
+def test_world_chat_and_brief_text():
+    events = parse_world_state(RAW, NOW)
+    assert "기쁨 나선" in WorldStateTracker.format_world_chat(events, "duviri")
+    assert "Raptor" not in WorldStateTracker.format_world_chat(events, ["duviri"])
+    full = WorldStateTracker.format_world_chat(events)
+    assert all(word in full for word in ("밤", "14분", "Raptor", "보리얼", "Braton", "도착 전"))
+    brief = WorldStateTracker.format_world_brief(events)
+    assert "출격 Raptor" in brief and "확인 불가" not in WorldStateTracker.format_world_brief(parse_world_state({}, NOW))
+
+
 @pytest.fixture
 def tracker(tmp_path):
     t = WorldStateTracker(data_file=str(tmp_path / "c.json"))
@@ -155,6 +185,24 @@ def test_vague_completion_marks_nothing(tracker, message):
 def test_named_completion_marks_that_item(tracker, message, item_id):
     assert tracker.process_chat_todo_command(message)["action"] == "COMPLETE"
     assert [i["id"] for i in tracker.load_checklist() if i["done"]] == [item_id]
+
+
+def test_reported_and_ordered_commands(tracker):
+    assert tracker.process_chat_todo_command("출격 다 깼어")["action"] == "COMPLETE"
+    res = tracker.process_chat_todo_command("아르키메디아 숙제 삭제해줘")
+    assert res["action"] == "DELETE_CONFIRM" and res["item_id"] == "weekly_eda"
+    assert tracker.process_chat_todo_command("네트라셀 숙제 목록에서 빼줘")["item_id"] == "weekly_netracell"
+    assert tracker.process_chat_todo_command("오늘 남은 숙제 뭐야?") is None
+    res = tracker.process_chat_todo_command("알았어 그거 오늘 숙제에 넣어줘", context_keyword="출격")
+    assert res["task"] == "출격"
+    assert [tracker._clean_task_name(t) for t in ("나 오늘 강철의 길 돌아야겠다", "응 이거", "그럼 네트라셀을")] == ["강철의 길", "", "네트라셀"]
+
+
+def test_checklist_status_lists_only_what_is_left(tracker):
+    tracker.toggle_item("daily_sortie")
+    status = tracker.format_checklist_status()
+    assert "남은 숙제 6개" in status and "출격" not in status and "시마리스" in status
+    assert tracker.format_checklist_status(short=True).startswith("6개 남음")
 
 
 def test_plain_delete_command_only_asks(tracker):

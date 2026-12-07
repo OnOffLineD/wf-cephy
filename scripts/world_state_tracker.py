@@ -4,6 +4,8 @@ import json
 import os
 import re
 import shutil
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
@@ -152,6 +154,12 @@ class WorldStateTracker:
     SORTIE_RESET_HOUR_UTC = 16
     COMMAND_PREFIX = r'^(나\s*오늘|나\s*지금|방금|오늘|내일|이번\s*주|주간|일일)\s*'
     COMMAND_PARTICLE = r'(을|를|은|는|이|가|도)$'
+    # Replies and pointers that open an order ("알았어 그거 오늘 숙제에 넣어줘") but name nothing.
+    COMMAND_FILLER = (r'^(알았어|알겠어|알겠습니다|알았다|오케이|ㅇㅋ|좋아|그래|그럼|응|어|네|넵|'
+                      r'그거|이거|저거|그걸|이걸|저걸|그것|이것|저것)(?=[\s,.!~]|$)[\s,.!~]*')
+    COMMAND_TAIL = (r'(\s*(돌아야\s*겠[다어]?|해야\s*겠[다어]?|가야\s*겠[다어]?|깨야\s*겠[다어]?|잡아야\s*겠[다어]?|'
+                    r'돌아야\s*지|해야\s*지|깨야\s*지)|\s+다)$')
+    WORLD_TOPICS = ("cetus", "duviri", "sortie", "archon", "incarnon", "void_trader")
 
     def __init__(self, data_file: Optional[str] = None, name_translator: Optional[Callable[[str], str]] = None):
         if data_file is None:
@@ -160,6 +168,10 @@ class WorldStateTracker:
             self.data_file = data_file
         self.name_translator = name_translator
         self._last_good: Dict[str, Any] = {}
+        # The last parsed events and when they were fetched, shared by the UI thread and the chat thread.
+        self._lock = threading.Lock()
+        self._last_events: Optional[Dict[str, Any]] = None
+        self._last_fetched_at = 0.0
         self._ensure_checklist()
 
     def _ensure_checklist(self):
@@ -278,15 +290,144 @@ class WorldStateTracker:
             responses = dict(zip(self.ENDPOINTS, pool.map(fetch, self.ENDPOINTS)))
 
         stale = []
-        for endpoint, data in responses.items():
-            if isinstance(data, dict):
-                self._last_good[endpoint] = data
-            else:
-                stale.append(endpoint)
+        with self._lock:
+            for endpoint, data in responses.items():
+                if isinstance(data, dict):
+                    self._last_good[endpoint] = data
+                else:
+                    stale.append(endpoint)
+            raw = dict(self._last_good)
 
-        events = parse_world_state(self._last_good, translate=self._translate)
-        events["stale"] = [{"cetusCycle": "cetus", "duviriCycle": "duviri", "archonHunt": "archon", "voidTrader": "void_trader"}.get(e, e) for e in stale]
+        events = self._events_from(raw, [{"cetusCycle": "cetus", "duviriCycle": "duviri", "archonHunt": "archon", "voidTrader": "void_trader"}.get(e, e) for e in stale])
+        with self._lock:
+            self._last_events = events
+            self._last_fetched_at = time.time()
         return events
+
+    def _events_from(self, raw: Dict[str, Any], stale: List[str]) -> Dict[str, Any]:
+        events = parse_world_state(raw, translate=self._translate)
+        events["stale"] = stale
+        # Nothing ever came back: only the Cetus estimate is real.
+        events["offline"] = not raw
+        return events
+
+    def get_live_events(self, max_age_sec: float = 120.0, allow_fetch: bool = True) -> Dict[str, Any]:
+        """Current events, fetched again only when the cache is older than max_age_sec.
+
+        Without allow_fetch it never touches the network; times are recomputed from the last data,
+        and with no data at all the Cetus cycle is estimated. It never raises.
+        """
+        with self._lock:
+            fresh = self._last_events is not None and time.time() - self._last_fetched_at <= max_age_sec
+        if allow_fetch and not fresh:
+            try:
+                return self.fetch_live_events()
+            except Exception:
+                pass
+        with self._lock:
+            raw = dict(self._last_good)
+            stale = list((self._last_events or {}).get("stale", []))
+        return self._events_from(raw, stale)
+
+    @staticmethod
+    def format_world_chat(events: Dict[str, Any], topic: Any = None) -> str:
+        """Plain-text answer for chat; topic is one name of WORLD_TOPICS, a list of them, or None for all."""
+        if not topic or topic == "all" or (isinstance(topic, (list, tuple)) and "all" in topic):
+            topics = list(WorldStateTracker.WORLD_TOPICS)
+        else:
+            topics = [topic] if isinstance(topic, str) else [t for t in topic if t in WorldStateTracker.WORLD_TOPICS]
+
+        def until(time_left: Any) -> str:
+            if not time_left:
+                return ""
+            return " (갱신 대기 중)" if time_left == EXPIRED else f", 교체까지 {time_left} 남았습니다"
+
+        lines = []
+        for name in topics:
+            info = events.get(name) or {}
+            if name == "cetus":
+                state = info.get("state") or ("밤" if info.get("isNight") else "낮")
+                other = "낮" if state == "밤" else "밤"
+                about = "약 " if info.get("estimated") else ""
+                note = " (주기 추정치)" if info.get("estimated") else ""
+                tip = f" {info['huntingTip']}." if info.get("huntingTip") else ""
+                lines.append(f"🌍 지구(시터스 평원)는 지금 {state}입니다. {other}까지 {about}{info.get('timeLeft') or UNKNOWN} 남았습니다{note}.{tip}")
+            elif name == "duviri":
+                if info.get("state", UNKNOWN) == UNKNOWN:
+                    lines.append("🌀 두비리 나선 정보는 지금 확인할 수 없습니다.")
+                else:
+                    frames = ", ".join(info.get("warframes") or []) or UNKNOWN
+                    lines.append(f"🌀 두비리는 현재 {info['state']} 나선입니다. 순회 워프레임: {frames}.")
+            elif name in ("sortie", "archon"):
+                label = "오늘의 출격" if name == "sortie" else "이번 주 집정관 토벌 대상"
+                boss = info.get("boss") or UNKNOWN
+                if boss == UNKNOWN:
+                    lines.append(f"{'⚔️' if name == 'sortie' else '👑'} {label} 정보는 지금 확인할 수 없습니다.")
+                else:
+                    faction = f" ({info['faction']})" if info.get("faction") and name == "sortie" else ""
+                    lines.append(f"{'⚔️' if name == 'sortie' else '👑'} {label}은 {boss}{faction}입니다{until(info.get('timeLeft'))}.")
+            elif name == "incarnon":
+                weapons = info.get("weapons") or []
+                lines.append(f"🔮 이번 주 인카논 어댑터(강철의 길 서킷): {', '.join(weapons)}." if weapons else "🔮 이번 주 인카논 정보는 지금 확인할 수 없습니다.")
+            elif name == "void_trader":
+                where = info.get("location") or "중계소"
+                eta = info.get("eta")
+                if info.get("active"):
+                    lines.append(f"📦 바로 키티어가 {where}에 와 있습니다!" + (f" 떠나기까지 {eta} 남았습니다." if eta else ""))
+                elif info.get("status", UNKNOWN) == UNKNOWN:
+                    lines.append("📦 바로 키티어 정보는 지금 확인할 수 없습니다.")
+                else:
+                    lines.append("📦 바로 키티어는 아직 도착 전입니다." + (f" {eta} 뒤 {where}에 도착합니다." if eta else ""))
+        if events.get("offline"):
+            lines.append("⚠️ 실시간 서버에 연결하지 못했습니다. 지구 낮/밤은 주기로 추정한 값입니다.")
+        elif any(name in topics for name in events.get("stale") or []):
+            lines.append("⚠️ 일부 항목은 새로 받지 못해 마지막으로 받은 값입니다.")
+        return "\n".join(lines)
+
+    @staticmethod
+    def format_world_brief(events: Dict[str, Any]) -> str:
+        """One line for a prompt; unknown items are left out instead of spelled as '확인 불가'."""
+        parts = []
+        cetus = events.get("cetus") or {}
+        if cetus.get("state"):
+            parts.append(f"지구 {cetus['state']}" + (f"({cetus['timeLeft']} 남음)" if cetus.get("timeLeft") else ""))
+        duviri = events.get("duviri") or {}
+        if duviri.get("state", UNKNOWN) != UNKNOWN:
+            frames = "/".join((duviri.get("warframes") or [])[:3])
+            parts.append(f"두비리 {duviri['state']} 나선" + (f"({frames})" if frames else ""))
+        for name, label in (("sortie", "출격"), ("archon", "집정관")):
+            boss = (events.get(name) or {}).get("boss") or UNKNOWN
+            if boss != UNKNOWN:
+                parts.append(f"{label} {boss.replace('집정관 ', '')}")
+        weapons = (events.get("incarnon") or {}).get("weapons") or []
+        if weapons:
+            parts.append("인카논 " + "/".join(weapons[:3]))
+        trader = events.get("void_trader") or {}
+        if trader.get("status", UNKNOWN) != UNKNOWN:
+            parts.append(f"바로 키티어 {trader['status']}")
+        return " · ".join(parts)
+
+    @staticmethod
+    def _short_task(text: str) -> str:
+        return re.sub(r"\s*\([^)]*\)", "", text or "").strip()
+
+    def format_checklist_status(self, short: bool = False) -> str:
+        """What is left on the checklist; short gives one line for a prompt."""
+        items = self.load_checklist()
+        left = [i for i in items if not i.get("done")]
+        if short:
+            if not items:
+                return ""
+            return f"{len(left)}개 남음({', '.join(self._short_task(i.get('text')) for i in left)})" if left else "모두 완료"
+        if not items:
+            return "📋 숙제 목록이 비어 있습니다."
+        if not left:
+            return "🎉 남은 숙제가 없습니다! 등록된 숙제를 모두 끝내셨습니다."
+        lines = [f"📋 남은 숙제 {len(left)}개 (완료 {len(items) - len(left)}/{len(items)})"]
+        labels = {"daily": "일일", "weekly": "주간"}
+        for item in left:
+            lines.append(f"• [{labels.get(item.get('type'), '개인')}] {self._short_task(item.get('text'))}")
+        return "\n".join(lines)
 
     @staticmethod
     def format_world_events(events: Dict[str, Any]) -> str:
@@ -349,7 +490,13 @@ class WorldStateTracker:
         return None
 
     def _clean_task_name(self, raw_name: str) -> str:
-        name = re.sub(self.COMMAND_PREFIX, '', raw_name.strip()).strip()
+        # Fillers, pointers, time words and plan endings can come in any order ("알았어 그거 오늘").
+        name, previous = raw_name.strip(), None
+        while name != previous:
+            previous = name
+            for pattern in (self.COMMAND_FILLER, self.COMMAND_PREFIX, self.COMMAND_TAIL):
+                name = re.sub(pattern, '', name).strip()
+        # Once only, as before: repeating it would eat into the name itself.
         return re.sub(self.COMMAND_PARTICLE, '', name).strip()
 
     def _find_item(self, items: List[Dict[str, Any]], task_name: str, strict: bool = False) -> Optional[Dict[str, Any]]:
@@ -402,7 +549,9 @@ class WorldStateTracker:
                 "message": f"✅ 오퍼레이터님! [{item['text']}] 숙제 완료 체크해 두었습니다! 수고하셨습니다!"
             }
 
-        deletion = re.search(r"(.+?)\s*(?:숙제\s*삭제|목록에서\s*빼|할\s*일\s*지워|숙제\s*지워|삭제(?:해\s*줘?)?|지워\s*줘?)[.!]?$", user_text, re.IGNORECASE)
+        # "아르키메디아 숙제 삭제해줘", "출격 숙제 목록에서 빼줘": the list words and the polite ending are not the name.
+        deletion = re.search(r"(.+?)\s*(?:(?:숙제|할\s*일)\s*(?:목록)?\s*(?:에서)?\s*)?(?:목록에서\s*빼|빼|삭제|지워)"
+                             r"\s*(?:해\s*)?(?:줘|주세요|줄래)?[.!~]*$", user_text, re.IGNORECASE)
         if deletion:
             item = self._find_item(self.load_checklist(), self._clean_task_name(deletion.group(1)), strict=True)
             if item is None:
