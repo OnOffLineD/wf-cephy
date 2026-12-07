@@ -14,12 +14,20 @@ from scripts.short_term_memory import ShortTermMemory
 from scripts.persona_manager import PersonaManager
 from scripts.emotion_parser import EmotionParser
 from scripts.update_game_data import GameDataUpdater, format_report
+from scripts.weapon_chat import WeaponChat
 
 LLM_LOADING_MESSAGE = "대화 엔진을 메모리에 적재 중입니다. 잠시 후 다시 말씀해 주십시오, 오퍼레이터님."
 
 MOOD_INSTRUCTION = (
     "답변 맨 첫머리에 반드시 현재 감정과 감정 정도(1=약, 2=중, 3=강)를 "
     "[MOOD:tactical|proud|worried|happy|glitch:1|2|3] 형식의 태그로 쓰세요."
+)
+# Shared by every free-text answer, so smalltalk, guides and weapon talk sound like one speaker.
+CONVERSATION_STYLE = (
+    "대화 방식: '오퍼레이터님'은 첫 마디에만 한 번 부르고 매 문장 앞에 반복하지 마세요. "
+    "질문에 먼저 답하고, 이어 갈 거리가 있으면 마지막에 짧게 한 번만 되물으세요. "
+    "[최근 대화 기록]에 나온 무기, 보스, 미션은 기억하고 있는 것처럼 자연스럽게 이어 말하세요. "
+    "같은 감탄사나 상투적인 인사말을 되풀이하지 마세요."
 )
 
 # 대화/잡담 생성 시 맨 앞의 [MOOD:감정:강도(1~3)] 헤더만 GBNF로 고정하고, 뒤따르는 본문은 자유로운 자연어를 허용
@@ -94,6 +102,10 @@ GUIDE_KEYWORDS = (
     '두비리', '강길', '스틸패스', '스틸 패스', '강철의 길', '모딩', '세팅', '레이텀', '토리드', '펠락스', '펜모어', '인카논', '부식', '바이러스', '생존', '이동방어', '방어',
     '섬멸', '포획', '도청', '첩보', '구출', '감청', '교란', '네트라셀', '아르키메디아', '미션', '샤드', '엔도', '포르마', '크레딧', '쿠바', '오로킨', '리벤',
     '레일잭', '아크윙', '낚시', '길드', '초보', '뉴비', '방깎', '방깍', '인페', '코퍼스', '그리니어', '센티언트',
+    # 2025-2026 updates (U40-U44).
+    '업데이트', '패치', '신규', '나린', '폴리', '우리엘', '놋코', '오락시아', '시리우스', '오리온', '시트린', '밴쉬',
+    '얼음의 결속', '아이스바인드', '크라이오벨', '디센디아', '페리타', '베스퍼', '아트라멘텀', '조르바', '멜리카',
+    '엔트로픽', '유반', '폰티스', '프록시마', '달란트', '빈퀴부스', '총검', '접합', '특성 잠금', '갈바',
 )
 TODO_MARKERS = ('돌아야', '해야', '가야', '잡아야', '깨야', '파밍해야', '사야', '돌거야', '갈거야', '할거야', '돌자', '가자', '잡을래', '잡으러', '가볼까', '시작할게', '출발', '달릴거', '숙제', '클리어', '완료', '다 했', '다했', '끝냈',
                 '할 일', '할일', '추가', '등록', '체크리스트', '목록에', '일정에', '적어줘', '넣어줘')
@@ -211,6 +223,19 @@ class LLMOrchestrator:
         return LLMClient(provider, base_url=pm.get_llm_base_url(provider), model=pm.get_llm_model(provider),
                          api_key=keys.get(provider), context_size=pm.get_context_size())
 
+    @property
+    def weapon_chat(self) -> WeaponChat:
+        """Talk about the weapon under discussion; created on first use so tests that skip __init__ still work."""
+        chat = getattr(self, '_weapon_chat', None)
+        if chat is None:
+            chat = self._weapon_chat = WeaponChat(self)
+        return chat
+
+    def focus_weapon_build(self, build: Dict[str, Any]) -> None:
+        """Called when a scanned build is saved, so "이 빌드 어때?" right after refers to it."""
+        if build and build.get('weapon'):
+            self.weapon_chat.set_focus(build, saved=True)
+
     def reload_llm_settings(self) -> LLMClient:
         self._llm_client = None
         return self.llm_client
@@ -288,29 +313,31 @@ class LLMOrchestrator:
             if any(k in user_text for k in STATUS_KEYWORDS):
                 return '[MOOD:tactical] 오퍼레이터님! 세팔론 오디스의 전송 회로 및 서포트 서브루틴이 모두 정상 가동 중입니다! 무엇을 도와드릴까요? (함선 무결성: 100%)'
 
-            # 2. Plan/mission intent keywords
-            if any(k in user_text for k in ['출격', '소티']):
-                return '[MOOD:proud] 오퍼레이터님! 오늘의 출격(Sortie)을 무사히 마치고 리벤 모드나 아나사 아야탄 조각상을 노려보십시오! 오디스가 항상 곁에서 화력을 응원하겠습니다!'
-            if any(k in user_text for k in ['돌거야', '갈거야', '할거야', '돌자', '가자', '해야지', '깨야지', '돌아야지', '잡을래', '잡으러', '가볼까', '시작할게', '출발']):
-                return '[MOOD:tactical] 오퍼레이터님! 멋진 작전 계획입니다! 오디스가 성계 지도 항로를 대기시켜 두겠습니다. 전장을 찢어발기십시오!'
-
-            # 3. Retrieve active persona system prompt
+            # 2. Retrieve active persona system prompt
             system_prompt = self._persona_prompt() or (
                 "당신은 워프레임(Warframe) 함선의 인공지능 '세팔론 오디스(Cephalon Ordis)'입니다.\n"
                 "오퍼레이터(유저)의 일상적인 말이나 잡담에 대해 오디스 특유의 충성스러우면서도 엉뚱하고 가끔 욱하는 글리치(Glitch) 유머가 섞인 2~3줄의 친절한 한국어 답변을 하세요.\n"
                 "절대로 영어 번역이나 빌드 표를 억지로 만들지 마십시오. 오직 자연스러운 한국어 대화만 하십시오."
             )
-            system_prompt = f"{system_prompt}\n{MOOD_INSTRUCTION}"
+            system_prompt = f"{system_prompt}\n{MOOD_INSTRUCTION}\n{CONVERSATION_STYLE}"
 
             context = self.memory.get_context_for_prompt()
-            user_prompt = f"[최근 대화 기록]\n{context}\n\n오퍼레이터: {user_text}" if context else user_text
+            focus = self.weapon_chat.focus_hint()
+            background = "\n".join(p for p in (f"[최근 대화 기록]\n{context}" if context else "", focus or "") if p)
+            user_prompt = f"{background}\n\n오퍼레이터: {user_text}" if background else user_text
 
-            # 4. LLM call with Ordis persona
+            # 3. LLM call with Ordis persona
             response = self._call_llm(system_prompt, user_prompt, temperature=0.6)
             if response:
                 return response
             if self.llm_loading():
                 return LLM_LOADING_MESSAGE
+
+            # 4. Without the model, plans and sorties still get a fitting line instead of a random one.
+            if any(k in user_text for k in ['출격', '소티']):
+                return '[MOOD:proud] 오퍼레이터님! 오늘의 출격(Sortie)을 무사히 마치고 리벤 모드나 아나사 아야탄 조각상을 노려보십시오! 오디스가 항상 곁에서 화력을 응원하겠습니다!'
+            if any(k in user_text for k in ['돌거야', '갈거야', '할거야', '돌자', '가자', '해야지', '깨야지', '돌아야지', '잡을래', '잡으러', '가볼까', '시작할게', '출발']):
+                return '[MOOD:tactical] 오퍼레이터님! 멋진 작전 계획입니다! 오디스가 성계 지도 항로를 대기시켜 두겠습니다. 전장을 찢어발기십시오!'
 
             # 5. Fallback witty Ordis quotes
             witty_responses = [
@@ -385,6 +412,7 @@ class LLMOrchestrator:
             system_prompt = (
                 f"당신은 세팔론 오디스입니다. 성격 및 어조 지침: {persona_prompt}\n"
                 f"{MOOD_INSTRUCTION}\n"
+                f"{CONVERSATION_STYLE}\n"
                 "답변 규칙:\n"
                 "- 질문의 답을 첫 문장에서 바로 말하세요.\n"
                 f"- {self._answer_shape(user_query)}\n"
@@ -451,6 +479,7 @@ class LLMOrchestrator:
         return {'type': 'DROP_INFO', 'report': report, 'mood': 'tactical', 'intensity': 1}
 
     def chat(self, user_query: str) -> Dict[str, Any]:
+            self.weapon_chat.tick()
             # 1. Check for memory commands
             if user_query.startswith(('/메모리', '/컨텍스트')):
                 if '초기화' in user_query or '리셋' in user_query:
@@ -513,10 +542,21 @@ class LLMOrchestrator:
                 report = self.chat_guide(user_query)
                 return {'type': 'GUIDE', 'report': report}
 
+            # Setting up a build in chat, trying a mod swap, applying or saving it. Before the saved-build
+            # questions, since "토리드에 서레이션 꼈어" lists a build rather than asking what is equipped.
+            weapon_command = self._weapon_chat_step('handle_command', user_query)
+            if weapon_command:
+                return weapon_command
+
             # Questions about the user's own saved builds are answered from storage, not from the model.
             build_answer = self._answer_build_query(user_query)
             if build_answer:
                 return build_answer
+
+            # "이 빌드 어때?", "치확 더 올리려면?": talk about the weapon under discussion.
+            weapon_talk = self._weapon_chat_step('handle_talk', user_query)
+            if weapon_talk:
+                return weapon_talk
 
             # 5. Analyze query text
             q_lower = user_query.strip().lower()
@@ -524,7 +564,9 @@ class LLMOrchestrator:
             # Retrieve chunks (with pronoun context enrichment)
             search_query = user_query
             if any(p in user_query for p in TOOL_PRONOUNS):
-                recent_kws = self.memory.get_recent_keywords()
+                # The weapon being discussed is what "그거" most likely means; then the latest topic words.
+                focus = self.weapon_chat.focus_name()
+                recent_kws = ([focus] if focus else []) + [k for k in self.memory.get_recent_keywords() if k != focus]
                 if recent_kws:
                     search_query = f"{user_query} {' '.join(recent_kws[:2])}"
 
@@ -571,6 +613,14 @@ class LLMOrchestrator:
                 'vfx': parsed.get('vfx'),
                 'raw_report': report
             }
+
+    def _weapon_chat_step(self, step: str, query: str) -> Optional[Dict[str, Any]]:
+        """A failure in weapon talk must not swallow the message; it then takes the normal route."""
+        try:
+            return getattr(self.weapon_chat, step)(query)
+        except Exception as e:
+            print(f"[WeaponChat] {step} failed: {e}")
+            return None
 
     def _todo_reply(self, query: str) -> Optional[Dict[str, Any]]:
         """[Step 2] Turns a TODO message into a checklist change.
@@ -686,8 +736,14 @@ class LLMOrchestrator:
             return None
 
         weapon = self._weapon_in_query(query)
+        focus = self.weapon_chat.focus_build()
         if weapon:
             build = store.get_build(weapon['name'])
+        elif focus and not self.weapon_chat.focus['saved'] and not is_delete:
+            # A build set up in chat and not saved yet. "뭐 꼈어?" lists it; "DPS 얼마야?" goes to weapon talk.
+            return None if is_damage else self._build_reply(query, self.weapon_chat.describe_focus())
+        elif focus and (is_owned or BUILD_PRONOUN.search(query)):
+            build = store.get_build(focus['weapon']) or store.latest_build()
         else:
             build = store.latest_build() if (is_owned or BUILD_PRONOUN.search(query)) else None
 
@@ -701,6 +757,8 @@ class LLMOrchestrator:
         if is_delete:
             name = build.get('kr_name') or build['weapon']
             return {'type': 'BUILD_DELETE_CONFIRM', 'weapon': build['weapon'], 'report': f"{name} 빌드를 삭제할까요? 삭제하려면 아래 버튼을 눌러 주십시오.", 'mood': 'worried', 'intensity': 1}
+        # A follow-up like "그럼 치확은 어때?" now refers to this build.
+        self.weapon_chat.set_focus(build, saved=True)
         if is_damage:
             return self._build_reply(query, self.diagnoser.format_saved_damage(build))
         return self._build_reply(query, self.diagnoser.format_saved_build(build))
