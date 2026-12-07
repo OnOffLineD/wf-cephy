@@ -164,7 +164,10 @@ def test_failed_restore_leaves_files_to_the_overlap_check(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git executable not installed")
-def test_real_git_update_over_in_place_refresh(tmp_path):
+def test_real_git_update_over_in_place_refresh(tmp_path, monkeypatch):
+    for k in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(k, raising=False)
+
     def run(args, cwd):
         return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True,
                               encoding="utf-8", check=True).stdout.strip()

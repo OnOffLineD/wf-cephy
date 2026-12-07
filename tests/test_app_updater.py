@@ -560,8 +560,11 @@ def test_git_apply_refuses_wrong_branch_or_detached_head(tmp_path, branch_out, e
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git executable not installed")
-def test_git_apply_end_to_end_in_isolated_temp_repo(tmp_path):
+def test_git_apply_end_to_end_in_isolated_temp_repo(tmp_path, monkeypatch):
     """Exercises real git fetch + merge --ff-only strictly inside tmp_path (never real repo)."""
+    for k in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(k, raising=False)
+
     def run(args, cwd):
         proc = subprocess.run(
             ["git", *args],
