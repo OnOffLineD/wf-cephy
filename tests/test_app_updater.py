@@ -58,6 +58,32 @@ def _commit_payload(sha=SHA_NEW, message="feat: add updater\n\ndetails", date="2
     }
 
 
+def _branch_payload(sha=SHA_NEW, message="feat: add updater\n\ndetails", date="2026-11-19T12:00:00Z", author="Tenno", branch="main"):
+    return {
+        "name": branch,
+        "commit": _commit_payload(sha=sha, message=message, date=date, author=author),
+    }
+
+
+def _atom_feed_bytes(sha=SHA_NEW, title="fix: Atom 폴백 커밋", updated="2026-12-05T02:20:54Z", author="Tenno"):
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Recent Commits to wf-cephy:main</title>
+  <entry>
+    <id>tag:github.com,2008:Grit::Commit/{sha}</id>
+    <link type="text/html" rel="alternate" href="https://github.com/OnOffLineD/wf-cephy/commit/{sha}"/>
+    <title>
+        {title}
+    </title>
+    <updated>{updated}</updated>
+    <author>
+      <name>{author}</name>
+    </author>
+  </entry>
+</feed>"""
+    return xml.encode("utf-8")
+
+
 def _make_zip_bytes(entries, prefix="wf-cephy-main/"):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -82,7 +108,7 @@ def test_check_up_to_date_git_mode(tmp_path):
 
     def fake_http(url, headers=None, timeout=None):
         calls.append((url, headers, timeout))
-        return FakeResponse(200, _commit_payload(sha=SHA_OLD, message="chore: latest"))
+        return FakeResponse(200, _branch_payload(sha=SHA_OLD, message="chore: latest"))
 
     def fake_git(args, cwd, timeout):
         if args == ["rev-parse", "HEAD"]:
@@ -101,7 +127,7 @@ def test_check_up_to_date_git_mode(tmp_path):
     assert info["commit_title"] == "chore: latest"
     # Up-to-date check must make only 1 API request with User-Agent and timeout.
     assert len(calls) == 1
-    assert calls[0][0].endswith("/repos/OnOffLineD/wf-cephy/commits/main")
+    assert calls[0][0].endswith("/repos/OnOffLineD/wf-cephy/branches/main")
     assert calls[0][1]["User-Agent"] == USER_AGENT
     assert calls[0][2] == 11
     assert "최신 버전" in format_check_summary(info)
@@ -111,8 +137,8 @@ def test_check_update_available_with_compare_behind_count(tmp_path):
     (tmp_path / ".git").mkdir()
 
     def fake_http(url, headers=None, timeout=None):
-        if "/commits/" in url:
-            return FakeResponse(200, _commit_payload(sha=SHA_NEW, message="fix: 한글 커밋 제목\n본문"))
+        if "/branches/" in url:
+            return FakeResponse(200, _branch_payload(sha=SHA_NEW, message="fix: 한글 커밋 제목\n본문"))
         if "/compare/" in url:
             return FakeResponse(
                 200,
@@ -149,8 +175,8 @@ def test_check_local_ahead_of_remote_not_flagged_as_update(tmp_path):
     (tmp_path / ".git").mkdir()
 
     def fake_http(url, headers=None, timeout=None):
-        if "/commits/" in url:
-            return FakeResponse(200, _commit_payload(sha=SHA_OLD))
+        if "/branches/" in url:
+            return FakeResponse(200, _branch_payload(sha=SHA_OLD))
         if "/compare/" in url:
             return FakeResponse(200, {"status": "behind", "ahead_by": 0, "behind_by": 2})
         raise AssertionError(f"Unexpected URL: {url}")
@@ -218,6 +244,104 @@ def test_check_handles_network_and_http_errors_gracefully(tmp_path, behavior, ex
     assert info["error_kind"] == expected_kind
     assert info["error"]
     assert "실패" in format_check_summary(info)
+
+
+def test_check_uses_etag_cache_and_handles_304_not_modified(tmp_path):
+    state_file = tmp_path / "data" / "app_update_state.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps({"installed_sha": SHA_OLD}), encoding="utf-8")
+
+    seen_headers = []
+
+    def fake_http(url, headers=None, timeout=None):
+        seen_headers.append(dict(headers or {}))
+        if len(seen_headers) == 1:
+            return FakeResponse(
+                200,
+                _branch_payload(sha=SHA_OLD, message="chore: cached commit", author="Ordis"),
+                headers={"ETag": 'W/"abc123"'},
+            )
+        assert headers.get("If-None-Match") == 'W/"abc123"'
+        return FakeResponse(304, content=b"")
+
+    updater = AppUpdater(root_dir=str(tmp_path), http_get=fake_http)
+    first = updater.check()
+    assert first["ok"] is True
+    assert first["update_available"] is False
+    assert first["commit_title"] == "chore: cached commit"
+    assert "If-None-Match" not in seen_headers[0]
+
+    # Existing installed_sha in state file must be preserved alongside remote_cache.
+    saved_state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved_state["installed_sha"] == SHA_OLD
+    assert saved_state["remote_cache"]["etag"] == 'W/"abc123"'
+
+    second = updater.check()
+    assert second["ok"] is True
+    assert second["remote_sha"] == SHA_OLD
+    assert second["commit_title"] == "chore: cached commit"
+    assert second["commit_author"] == "Ordis"
+    assert second["update_available"] is False
+    assert seen_headers[1]["If-None-Match"] == 'W/"abc123"'
+
+
+def test_check_falls_back_to_atom_feed_on_429_throttle(tmp_path):
+    (tmp_path / ".git").mkdir()
+    requested_urls = []
+
+    def fake_http(url, headers=None, timeout=None):
+        requested_urls.append(url)
+        if "/branches/" in url:
+            return FakeResponse(
+                429,
+                {"message": "This endpoint is temporarily being throttled. Please try again later."},
+                headers={"X-RateLimit-Remaining": "51"},
+            )
+        if url.endswith("/commits/main.atom"):
+            return FakeResponse(200, content=_atom_feed_bytes(sha=SHA_NEW, title="fix: Atom 폴백 성공", author="Lotus"))
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    updater = AppUpdater(
+        root_dir=str(tmp_path),
+        http_get=fake_http,
+        git_runner=lambda args, cwd, timeout: _cp(0, stdout=SHA_OLD + "\n"),
+    )
+    info = updater.check()
+
+    assert info["ok"] is True
+    assert info["update_available"] is True
+    assert info["remote_sha"] == SHA_NEW
+    assert info["commit_title"] == "fix: Atom 폴백 성공"
+    assert info["commit_author"] == "Lotus"
+    assert info["commit_date"] == "2026-12-05T02:20:54Z"
+    assert any(u.endswith("/branches/main") for u in requested_urls)
+    assert any(u.endswith("/commits/main.atom") for u in requested_urls)
+    assert not any("/compare/" in u for u in requested_urls)
+
+
+def test_check_falls_back_to_git_ls_remote_when_api_and_atom_fail(tmp_path):
+    (tmp_path / ".git").mkdir()
+    git_calls = []
+
+    def fake_http(url, headers=None, timeout=None):
+        return FakeResponse(429, {"message": "This endpoint is temporarily being throttled."})
+
+    def fake_git(args, cwd, timeout):
+        git_calls.append(args)
+        if args == ["rev-parse", "HEAD"]:
+            return _cp(0, stdout=SHA_OLD + "\n")
+        if args == ["ls-remote", "origin", "refs/heads/main"]:
+            return _cp(0, stdout=f"{SHA_NEW}\trefs/heads/main\n")
+        raise AssertionError(f"Unexpected git command: {args}")
+
+    updater = AppUpdater(root_dir=str(tmp_path), http_get=fake_http, git_runner=fake_git)
+    info = updater.check()
+
+    assert info["ok"] is True
+    assert info["update_available"] is True
+    assert info["local_sha"] == SHA_OLD
+    assert info["remote_sha"] == SHA_NEW
+    assert ["ls-remote", "origin", "refs/heads/main"] in git_calls
 
 
 # ----------------------------------------------------------------------
@@ -577,8 +701,8 @@ def test_archive_apply_extracts_preserves_protected_files_and_persists_state(tmp
     zip_bytes = _make_zip_bytes(zip_entries)
 
     def fake_http(url, headers=None, timeout=None):
-        if "/commits/" in url:
-            return FakeResponse(200, _commit_payload(sha=SHA_NEW, message="feat: archive release"))
+        if "/branches/" in url:
+            return FakeResponse(200, _branch_payload(sha=SHA_NEW, message="feat: archive release"))
         if url.endswith("/archive/refs/heads/main.zip"):
             return FakeResponse(200, content=zip_bytes)
         raise AssertionError(f"Unexpected URL: {url}")
@@ -627,8 +751,8 @@ def test_archive_apply_rolls_back_all_changes_on_write_error(tmp_path, monkeypat
     )
 
     def fake_http(url, headers=None, timeout=None):
-        if "/commits/" in url:
-            return FakeResponse(200, _commit_payload(sha=SHA_NEW))
+        if "/branches/" in url:
+            return FakeResponse(200, _branch_payload(sha=SHA_NEW))
         if "/compare/" in url:
             return FakeResponse(200, {"status": "ahead", "ahead_by": 1, "behind_by": 0})
         if url.endswith(".zip"):
@@ -673,8 +797,8 @@ def test_archive_apply_rejects_corrupt_or_traversal_zip(tmp_path, bad_zip):
     (tmp_path / "scripts" / "keep.py").write_text("KEEP", encoding="utf-8")
 
     def fake_http(url, headers=None, timeout=None):
-        if "/commits/" in url:
-            return FakeResponse(200, _commit_payload(sha=SHA_NEW))
+        if "/branches/" in url:
+            return FakeResponse(200, _branch_payload(sha=SHA_NEW))
         if url.endswith(".zip"):
             return FakeResponse(200, content=bad_zip)
         raise AssertionError(url)

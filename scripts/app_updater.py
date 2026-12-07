@@ -25,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -48,7 +49,9 @@ DEFAULT_REPO = "wf-cephy"
 DEFAULT_BRANCH = "main"
 USER_AGENT = "WF-Companion/1.0"
 
+BRANCH_API_URL = "https://api.github.com/repos/{owner}/{repo}/branches/{branch}"
 COMMIT_API_URL = "https://api.github.com/repos/{owner}/{repo}/commits/{branch}"
+COMMIT_ATOM_URL = "https://github.com/{owner}/{repo}/commits/{branch}.atom"
 COMPARE_API_URL = "https://api.github.com/repos/{owner}/{repo}/compare/{base}...{head}"
 ARCHIVE_ZIP_URL = "https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.zip"
 COMMIT_WEB_URL = "https://github.com/{owner}/{repo}/commit/{sha}"
@@ -333,10 +336,197 @@ class AppUpdater:
     # ------------------------------------------------------------------
     # Remote check
     # ------------------------------------------------------------------
+    @staticmethod
+    def _get_header_ci(headers: Any, name: str) -> Optional[str]:
+        if not isinstance(headers, dict) and not hasattr(headers, "items"):
+            return None
+        target = name.lower()
+        for k, v in headers.items():
+            if str(k).lower() == target and v is not None:
+                return str(v).strip()
+        return None
+
+    def _load_remote_cache(self) -> Optional[Dict[str, str]]:
+        state = self.load_state()
+        cache = state.get("remote_cache")
+        if not isinstance(cache, dict):
+            return None
+        if (
+            cache.get("owner") != self.owner
+            or cache.get("repo") != self.repo
+            or cache.get("branch") != self.branch
+        ):
+            return None
+        etag = cache.get("etag")
+        sha = cache.get("remote_sha")
+        if not (isinstance(etag, str) and etag.strip() and isinstance(sha, str) and _SHA_RE.match(sha.strip())):
+            return None
+        return {
+            "etag": etag.strip(),
+            "remote_sha": sha.strip(),
+            "commit_message": str(cache.get("commit_message") or ""),
+            "commit_date": str(cache.get("commit_date") or ""),
+            "commit_author": str(cache.get("commit_author") or ""),
+            "commit_url": str(
+                cache.get("commit_url")
+                or COMMIT_WEB_URL.format(owner=self.owner, repo=self.repo, sha=sha.strip())
+            ),
+        }
+
+    def _save_remote_cache(self, etag: str, commit_info: Dict[str, str]) -> None:
+        if not etag or not commit_info.get("remote_sha"):
+            return
+        try:
+            state = self.load_state()
+            state["remote_cache"] = {
+                "owner": self.owner,
+                "repo": self.repo,
+                "branch": self.branch,
+                "etag": etag,
+                "remote_sha": commit_info["remote_sha"],
+                "commit_message": commit_info.get("commit_message", ""),
+                "commit_date": commit_info.get("commit_date", ""),
+                "commit_author": commit_info.get("commit_author", ""),
+                "commit_url": commit_info.get("commit_url", ""),
+            }
+            self.save_state(state)
+        except OSError:
+            pass
+
+    def _extract_commit_payload(self, payload: Any) -> Optional[Dict[str, str]]:
+        """Extract normalized commit fields from either `/branches/{branch}` or `/commits/{branch}` JSON."""
+        if not isinstance(payload, dict):
+            return None
+        item = payload
+        if not isinstance(item.get("sha"), str) and isinstance(payload.get("commit"), dict):
+            nested = payload["commit"]
+            if isinstance(nested.get("sha"), str):
+                item = nested
+
+        raw_sha = item.get("sha")
+        if not isinstance(raw_sha, str) or not _SHA_RE.match(raw_sha.strip()):
+            return None
+
+        remote_sha = raw_sha.strip()
+        commit_obj = item.get("commit") if isinstance(item.get("commit"), dict) else {}
+        commit_message = str(commit_obj.get("message") or "").strip()
+        committer = commit_obj.get("committer") if isinstance(commit_obj.get("committer"), dict) else {}
+        author = commit_obj.get("author") if isinstance(commit_obj.get("author"), dict) else {}
+        commit_date = str(committer.get("date") or author.get("date") or "")
+        commit_author = str(author.get("name") or committer.get("name") or "")
+        commit_url = str(
+            item.get("html_url")
+            or COMMIT_WEB_URL.format(owner=self.owner, repo=self.repo, sha=remote_sha)
+        )
+        return {
+            "remote_sha": remote_sha,
+            "commit_message": commit_message,
+            "commit_date": commit_date,
+            "commit_author": commit_author,
+            "commit_url": commit_url,
+        }
+
+    def _fetch_atom_commit(self) -> Optional[Dict[str, str]]:
+        """Fallback to GitHub's public Atom commit feed (does not consume REST API quota)."""
+        url = COMMIT_ATOM_URL.format(owner=self.owner, repo=self.repo, branch=self.branch)
+        headers = {
+            "User-Agent": USER_AGENT,
+            "Accept": "application/atom+xml, application/xml;q=0.9, */*;q=0.8",
+        }
+        try:
+            resp = self._http_get(url, headers=headers, timeout=self.timeout)
+        except Exception:
+            return None
+        if getattr(resp, "status_code", 200) != 200:
+            return None
+
+        raw_bytes = getattr(resp, "content", b"")
+        if not raw_bytes:
+            raw_text = getattr(resp, "text", "")
+            raw_bytes = raw_text.encode("utf-8") if isinstance(raw_text, str) else b""
+        if not raw_bytes:
+            return None
+
+        try:
+            root = ET.fromstring(raw_bytes)
+        except ET.ParseError:
+            return None
+
+        ns = "{http://www.w3.org/2005/Atom}"
+        entry = root.find(f"{ns}entry")
+        if entry is None:
+            entry = root.find("entry")
+        if entry is None:
+            return None
+
+        def _child_text(parent: ET.Element, tag: str) -> str:
+            el = parent.find(f"{ns}{tag}")
+            if el is None:
+                el = parent.find(tag)
+            return (el.text or "").strip() if el is not None else ""
+
+        entry_id = _child_text(entry, "id")
+        link_url = ""
+        for link in list(entry.findall(f"{ns}link")) + list(entry.findall("link")):
+            href = (link.attrib.get("href") or "").strip()
+            if href:
+                link_url = href
+                if link.attrib.get("rel") == "alternate":
+                    break
+
+        remote_sha = ""
+        for candidate in (entry_id, link_url):
+            m = re.search(r"(?:Commit/|/commit/)([0-9a-fA-F]{7,40})(?:[/?#]|$)", candidate)
+            if m:
+                remote_sha = m.group(1)
+                break
+        if not remote_sha or not _SHA_RE.match(remote_sha):
+            return None
+
+        title = _child_text(entry, "title")
+        updated = _child_text(entry, "updated")
+        author_el = entry.find(f"{ns}author")
+        if author_el is None:
+            author_el = entry.find("author")
+        author_name = _child_text(author_el, "name") if author_el is not None else ""
+
+        return {
+            "remote_sha": remote_sha,
+            "commit_message": title,
+            "commit_date": updated,
+            "commit_author": author_name,
+            "commit_url": link_url or COMMIT_WEB_URL.format(owner=self.owner, repo=self.repo, sha=remote_sha),
+        }
+
+    def _fetch_git_remote_commit(self) -> Optional[Dict[str, str]]:
+        """Last-resort fallback in git mode via `git ls-remote origin refs/heads/{branch}`."""
+        try:
+            res = self._run_git(
+                ["ls-remote", "origin", f"refs/heads/{self.branch}"],
+                timeout=self.timeout,
+            )
+        except (FileNotFoundError, OSError, subprocess.SubprocessError):
+            return None
+        if res.returncode != 0:
+            return None
+
+        for line in (res.stdout or "").splitlines():
+            parts = line.strip().split()
+            if parts and _SHA_RE.match(parts[0]):
+                sha = parts[0]
+                return {
+                    "remote_sha": sha,
+                    "commit_message": "",
+                    "commit_date": "",
+                    "commit_author": "",
+                    "commit_url": COMMIT_WEB_URL.format(owner=self.owner, repo=self.repo, sha=sha),
+                }
+        return None
+
     def _classify_http_error(self, response: Any) -> Tuple[str, str]:
         status = getattr(response, "status_code", None)
         headers = getattr(response, "headers", None) or {}
-        remaining = headers.get("X-RateLimit-Remaining") or headers.get("x-ratelimit-remaining")
+        remaining = self._get_header_ci(headers, "X-RateLimit-Remaining")
         detail = ""
         try:
             body = response.json()
@@ -345,7 +535,13 @@ class AppUpdater:
         except Exception:
             detail = ""
 
-        if status in (403, 429) and (remaining == "0" or "rate limit" in detail.lower() or status == 429):
+        lower_detail = detail.lower()
+        if status in (403, 429) and (
+            remaining == "0"
+            or "rate limit" in lower_detail
+            or "throttled" in lower_detail
+            or status == 429
+        ):
             return (
                 "rate_limit",
                 "GitHub API 요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.",
@@ -379,8 +575,10 @@ class AppUpdater:
     def check(self) -> Dict[str, Any]:
         """Check GitHub for a newer commit on the configured branch.
 
-        Never raises on network/HTTP/rate-limit failures; returns a structured dict
-        with `ok=False` and a clear Korean `error` message.
+        Uses `/branches/{branch}` with ETag conditional caching and falls back to
+        the Atom feed and (in git mode) `git ls-remote` when GitHub throttles API
+        requests (HTTP 429/403). Never raises on network/HTTP failures; returns a
+        structured dict with `ok=False` and a clear Korean `error` message.
         """
         mode = self.detect_mode()
         local_sha = self.get_local_sha(mode=mode)
@@ -404,9 +602,14 @@ class AppUpdater:
             "repo": f"{self.owner}/{self.repo}",
         }
 
-        url = COMMIT_API_URL.format(owner=self.owner, repo=self.repo, branch=self.branch)
+        url = BRANCH_API_URL.format(owner=self.owner, repo=self.repo, branch=self.branch)
+        cached = self._load_remote_cache()
+        req_headers = self._api_headers()
+        if cached and cached.get("etag"):
+            req_headers["If-None-Match"] = cached["etag"]
+
         try:
-            resp = self._http_get(url, headers=self._api_headers(), timeout=self.timeout)
+            resp = self._http_get(url, headers=req_headers, timeout=self.timeout)
         except requests.Timeout:
             base_result["error_kind"] = "timeout"
             base_result["error"] = "GitHub 서버 응답 시간이 초과되었습니다. 네트워크 상태를 확인해 주세요."
@@ -425,35 +628,63 @@ class AppUpdater:
             return base_result
 
         status_code = getattr(resp, "status_code", 200)
-        if status_code >= 400:
+        commit_info: Optional[Dict[str, str]] = None
+        used_fallback = False
+
+        if status_code == 304:
+            if cached:
+                commit_info = {
+                    "remote_sha": cached["remote_sha"],
+                    "commit_message": cached["commit_message"],
+                    "commit_date": cached["commit_date"],
+                    "commit_author": cached["commit_author"],
+                    "commit_url": cached["commit_url"],
+                }
+            else:
+                try:
+                    resp = self._http_get(url, headers=self._api_headers(), timeout=self.timeout)
+                    status_code = getattr(resp, "status_code", 200)
+                except Exception as exc:
+                    base_result["error_kind"] = "network_error"
+                    base_result["error"] = f"업데이트 확인 중 오류가 발생했습니다: {exc}"
+                    return base_result
+
+        if commit_info is None and status_code >= 400:
             kind, msg = self._classify_http_error(resp)
-            base_result["error_kind"] = kind
-            base_result["error"] = msg
-            return base_result
+            if kind == "rate_limit":
+                commit_info = self._fetch_atom_commit()
+                if commit_info is None and mode == "git":
+                    commit_info = self._fetch_git_remote_commit()
+                if commit_info is not None:
+                    used_fallback = True
+            if commit_info is None:
+                base_result["error_kind"] = kind
+                base_result["error"] = msg
+                return base_result
 
-        try:
-            payload = resp.json()
-        except Exception:
-            base_result["error_kind"] = "invalid_response"
-            base_result["error"] = "GitHub 응답을 JSON으로 해석하지 못했습니다."
-            return base_result
+        if commit_info is None:
+            try:
+                payload = resp.json()
+            except Exception:
+                base_result["error_kind"] = "invalid_response"
+                base_result["error"] = "GitHub 응답을 JSON으로 해석하지 못했습니다."
+                return base_result
 
-        if not isinstance(payload, dict) or not isinstance(payload.get("sha"), str) or not _SHA_RE.match(payload["sha"].strip()):
-            base_result["error_kind"] = "invalid_response"
-            base_result["error"] = "GitHub 커밋 응답 형식이 올바르지 않습니다."
-            return base_result
+            commit_info = self._extract_commit_payload(payload)
+            if commit_info is None:
+                base_result["error_kind"] = "invalid_response"
+                base_result["error"] = "GitHub 커밋 응답 형식이 올바르지 않습니다."
+                return base_result
 
-        remote_sha = payload["sha"].strip()
-        commit_obj = payload.get("commit") if isinstance(payload.get("commit"), dict) else {}
-        commit_message = str(commit_obj.get("message") or "").strip()
-        committer = commit_obj.get("committer") if isinstance(commit_obj.get("committer"), dict) else {}
-        author = commit_obj.get("author") if isinstance(commit_obj.get("author"), dict) else {}
-        commit_date = str(committer.get("date") or author.get("date") or "")
-        commit_author = str(author.get("name") or committer.get("name") or "")
-        commit_url = str(
-            payload.get("html_url")
-            or COMMIT_WEB_URL.format(owner=self.owner, repo=self.repo, sha=remote_sha)
-        )
+            etag = self._get_header_ci(getattr(resp, "headers", None) or {}, "ETag")
+            if etag:
+                self._save_remote_cache(etag, commit_info)
+
+        remote_sha = commit_info["remote_sha"]
+        commit_message = commit_info["commit_message"]
+        commit_date = commit_info["commit_date"]
+        commit_author = commit_info["commit_author"]
+        commit_url = commit_info["commit_url"]
 
         behind_count: Optional[int] = None
         ahead_count: Optional[int] = None
@@ -471,7 +702,7 @@ class AppUpdater:
                 base=local_sha[:7],
                 head=remote_sha[:7],
             )
-            cmp_data = self._fetch_compare_info(local_sha, remote_sha)
+            cmp_data = None if used_fallback else self._fetch_compare_info(local_sha, remote_sha)
             if cmp_data is not None:
                 if isinstance(cmp_data.get("html_url"), str) and cmp_data["html_url"]:
                     compare_url = cmp_data["html_url"]
