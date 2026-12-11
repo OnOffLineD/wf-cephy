@@ -1,6 +1,7 @@
 import json
 import lzma
 import os
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -11,7 +12,8 @@ from scripts.guide_retriever import GuideRetriever
 from scripts.llm_orchestrator import LLMOrchestrator
 from scripts.path_config import get_path
 from scripts.update_game_data import (
-    DROP_TABLE, DROP_TABLE_INFO, ENGINE_FILES, MIN_EXPORT_ITEMS, DataValidationError, GameDataUpdater, decompress_index, format_report, parse_index,
+    DROP_TABLE, DROP_TABLE_INFO, ENGINE_FILES, MIN_EXPORT_ITEMS, DataValidationError, GameDataUpdater, decompress_index, format_report,
+    only_refetch_needed, parse_index,
 )
 
 
@@ -131,6 +133,23 @@ def test_check_only_reads_version_markers_and_sees_changes(workspace):
     assert all("Manifest/" not in url and "githubusercontent" not in url for url in server.requests)
     server.drops_hash = "h2"
     assert updater.check()["drops_changed"] is True
+
+
+def test_data_an_older_version_refreshed_is_offered_again(workspace):
+    updater = updater_for(workspace, FakeServer())
+    # Never refreshed: the sources themselves are new to it.
+    first = updater.check()
+    assert first["has_update"] and not only_refetch_needed(first)
+    updater.update()
+    state = json.loads((workspace / "state.json").read_text(encoding="utf-8"))
+    del state["data_version"]  # what a version without official_fill saved
+    (workspace / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    info = updater.check()
+    assert info["changed"] == [] and info["drops_changed"] is False
+    assert info["outdated"] is True and info["has_update"] is True and only_refetch_needed(info)
+    updater.update()
+    assert updater.check()["has_update"] is False
 
 
 def test_check_runs_once_a_day(workspace):
@@ -263,6 +282,32 @@ def test_check_command_does_not_download_data(orc):
         res = orc.chat("/데이터 확인")
     assert "/데이터 갱신" in res["report"]
     fake.update.assert_not_called()
+
+
+def test_check_command_asks_to_fetch_again_after_an_app_update(orc):
+    fake = MagicMock()
+    fake.check.return_value = {"changed": [], "drops_changed": False, "outdated": True, "has_update": True}
+    with patch("scripts.llm_orchestrator.GameDataUpdater", return_value=fake):
+        res = orc.chat("/데이터 확인")
+    assert "앱이 업데이트되어" in res["report"] and "/데이터 갱신" in res["report"]
+    fake.update.assert_not_called()
+
+
+@pytest.mark.parametrize("info, expected", [
+    ({"changed": [], "drops_changed": False, "outdated": True, "has_update": True}, "앱이 업데이트되어"),
+    ({"changed": ["ExportWeapons"], "drops_changed": False, "outdated": True, "has_update": True}, "새 게임 데이터가 공개"),
+])
+def test_startup_notice_says_why_to_fetch(info, expected):
+    from scripts.desktop_companion import OrdisCompanionApp
+    panel, fake, sent = MagicMock(), MagicMock(), threading.Event()
+    fake.due_for_check.return_value = True
+    fake.check.return_value = info
+    panel.chat_reply_signal.emit.side_effect = lambda *args: sent.set()
+    with patch("scripts.desktop_companion.GameDataUpdater", return_value=fake):
+        OrdisCompanionApp.check_game_data_in_background(panel)
+        assert sent.wait(5)
+    message = panel.chat_reply_signal.emit.call_args[0][1]
+    assert expected in message and "/데이터 갱신" in message
 
 
 def test_wiki_is_not_an_automated_source():

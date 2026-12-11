@@ -13,7 +13,7 @@ from scripts.path_config import get_path
 from scripts.short_term_memory import ShortTermMemory
 from scripts.persona_manager import PersonaManager
 from scripts.emotion_parser import EmotionParser
-from scripts.update_game_data import GameDataUpdater, format_report
+from scripts.update_game_data import GameDataUpdater, format_report, only_refetch_needed
 from scripts.weapon_chat import WeaponChat
 from scripts.world_state_tracker import WorldStateTracker, parse_world_state
 
@@ -497,7 +497,10 @@ class LLMOrchestrator:
         updater = GameDataUpdater()
         try:
             if '확인' in query:
-                return "새 게임 데이터가 있습니다. `/데이터 갱신`으로 받을 수 있습니다." if updater.check()['has_update'] else "게임 데이터가 이미 최신입니다."
+                info = updater.check()
+                if only_refetch_needed(info):
+                    return "앱이 업데이트되어 게임 데이터를 다시 받아야 새 내용이 계산에 반영됩니다. `/데이터 갱신`으로 받을 수 있습니다."
+                return "새 게임 데이터가 있습니다. `/데이터 갱신`으로 받을 수 있습니다." if info['has_update'] else "게임 데이터가 이미 최신입니다."
             report = updater.update()
         except Exception as e:
             return f"게임 데이터를 갱신하지 못했습니다. 기존 데이터는 그대로입니다. ({e})"

@@ -12,7 +12,7 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 from scripts.path_config import get_path, get_user_data_path
-from scripts.update_game_data import GameDataUpdater
+from scripts.update_game_data import GameDataUpdater, only_refetch_needed
 from scripts.app_updater import AppUpdater, AppUpdateDialog, relaunch_application
 
 try:
@@ -548,8 +548,11 @@ class OrdisCompanionApp(QWidget):
         def check():
             updater = GameDataUpdater()
             try:
-                if updater.due_for_check() and updater.check()['has_update']:
-                    self.chat_reply_signal.emit("세팔론 오디스", "오퍼레이터님, 새 게임 데이터가 공개되었습니다. `/데이터 갱신`이라고 입력하시면 받아 오겠습니다.", False, None)
+                info = updater.check() if updater.due_for_check() else {}
+                if info.get('has_update'):
+                    news = ("앱이 업데이트되어 게임 데이터를 다시 받아야 새 내용이 계산에 반영됩니다." if only_refetch_needed(info)
+                            else "새 게임 데이터가 공개되었습니다.")
+                    self.chat_reply_signal.emit("세팔론 오디스", f"오퍼레이터님, {news} `/데이터 갱신`이라고 입력하시면 받아 오겠습니다.", False, None)
             except Exception as e:
                 print(f"[WARN] Game data check failed: {e}")
 

@@ -39,6 +39,9 @@ ENGINE_FILES = ('Primary.json', 'Secondary.json', 'Melee.json', 'Warframes.json'
 MIN_EXPORT_ITEMS = {'ExportWeapons': 500, 'ExportWarframes': 100, 'ExportUpgrades': 1000, 'ExportRelicArcane': 1000, 'ExportResources': 1000, 'ExportKeys': 20, 'ExportRegions': 200}
 MIN_KEPT_RATIO = 0.9
 CHECK_INTERVAL_SECONDS = 24 * 3600
+# Raise when a refresh starts making different data from the same sources (2: official_fill), so data an
+# older version refreshed is offered again although no source changed. A state without it is version 1.
+DATA_VERSION = 2
 KO_KEPT_FIELDS = ('name', 'description', 'levelStats', 'trigger', 'systemName')
 COMPARED_STATS = ('totalDamage', 'criticalChance', 'criticalMultiplier', 'procChance', 'fireRate')
 STAT_TOLERANCE = 0.01
@@ -127,8 +130,9 @@ class GameDataUpdater:
         known = state.get('versions', {})
         changed = sorted(k for k, v in versions['official'].items() if known.get('official', {}).get(k) != v)
         drops_changed = known.get('drops') != versions['drops']
+        outdated = state.get('data_version', 1) < DATA_VERSION
         self._save_state({**state, 'last_check': time.time()})
-        return {'changed': changed, 'drops_changed': drops_changed, 'has_update': bool(changed or drops_changed)}
+        return {'changed': changed, 'drops_changed': drops_changed, 'outdated': outdated, 'has_update': bool(changed or drops_changed or outdated)}
 
     def due_for_check(self) -> bool:
         return time.time() - self._state().get('last_check', 0) >= CHECK_INTERVAL_SECONDS
@@ -251,7 +255,7 @@ class GameDataUpdater:
         files[os.path.join(self.raw_dir, 'ko.json')] = self._build_ko(exports_ko)
         files[os.path.join(self.data_dir, 'game_catalog.json')] = {'updated_at': time.strftime('%Y-%m-%d'), 'source': 'Warframe Public Export', 'entries': catalog}
         self._write_all(files)
-        self._save_state({**self._state(), 'versions': versions, 'last_check': time.time(), 'last_update': time.time()})
+        self._save_state({**self._state(), 'versions': versions, 'data_version': DATA_VERSION, 'last_check': time.time(), 'last_update': time.time()})
 
         known_ids = {i.get('uniqueName') for items in engine.values() for i in items}
         return {
@@ -262,6 +266,11 @@ class GameDataUpdater:
             'catalog_entries': len(catalog),
             'official_fill': filled,
         }
+
+
+def only_refetch_needed(info: Dict[str, Any]) -> bool:
+    """No source changed, but the data in use was made by an older version of this refresh."""
+    return bool(info.get('outdated')) and not (info.get('changed') or info.get('drops_changed'))
 
 
 def format_report(report: Dict[str, Any]) -> str:
