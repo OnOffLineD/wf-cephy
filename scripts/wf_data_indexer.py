@@ -26,6 +26,7 @@ EXALTED_CLASSIFICATION: Dict[str, Tuple[str, str]] = {
     'regulators prime': ('Secondary', 'Pistol'),
     'noctua': ('Secondary', 'Pistol'),
     'glory': ('Secondary', 'Pistol'),
+    'corecracker': ('Secondary', 'Pistol'),
     'arquebex': ('Arch-Gun', 'Arch-Gun'),
     'ironbride': ('Arch-Melee', 'Arch-Melee'),
 }
@@ -560,8 +561,8 @@ class WFDataIndexer:
                 stats = {
                     'damage': 0.0, 'multishot': 0.0, 'crit_chance': 0.0, 'crit_damage': 0.0, 
                     'fire_rate': 0.0, 'status': 0.0, 'toxin': 0.0, 'cold': 0.0, 'heat': 0.0, 
-                    'electric': 0.0, 'viral': 0.0, 'corrosive': 0.0, 'radiation': 0.0, 
-                    'magnetic': 0.0, 'blast': 0.0, 'gas': 0.0, 'slash': 0.0, 'impact': 0.0, 
+                    'electric': 0.0, 'viral': 0.0, 'corrosive': 0.0, 'radiation': 0.0,
+                    'magnetic': 0.0, 'blast': 0.0, 'gas': 0.0, 'tau': 0.0, 'slash': 0.0, 'impact': 0.0,
                     'puncture': 0.0, 'elemental_damage': 0.0,
                     'status_damage': 0.0, 'slam_damage': 0.0, 'heavy_damage_bonus': 0.0, 'finisher_damage': 0.0,
                     'wind_up_speed': 0.0, 'initial_combo': 0.0,
@@ -762,7 +763,10 @@ class WFDataIndexer:
             'radiation': 'radiation',
             'magnetic': 'magnetic',
             'blast': 'blast',
-            'gas': 'gas'
+            'gas': 'gas',
+            # Sensate mods (Update 45): "+90% Tau Damage". Tau joins no element pair.
+            'tau': 'tau',
+            'tau damage': 'tau',
         }
 
         if phrase in elements:

@@ -23,10 +23,19 @@ def mods(ix, *names):
     return [ix.match_mod(n, "Melee") for n in names]
 
 
+# The arsenal panel below was read before Update 45 raised Auger Strike (+120% -> +180% Puncture)
+# and Jugulus Barbs (+90% -> +120%). Checks against it use the values it was read with.
+PANEL_VALUES = {"Auger Strike": {"puncture": 1.2}, "Jugulus Barbs": {"puncture": 0.9}}
+
+
+def panel_mods(ix, *names):
+    return [dict(m, **PANEL_VALUES.get(n, {})) for n, m in zip(names, mods(ix, *names))]
+
+
 def test_motovore_matches_the_arsenal_panel(ix, motovore):
     # In-game panel with Auger Strike + Jugulus Barbs: puncture 1,133.2, impact 83.3, slash 83.4.
     # Its total 1,413.5 also has 113.6 of bonus magnetic, which comes from the panel, not from mods.
-    res = WarframeDamageEngine().compute_metrics(motovore, mod_objs=mods(ix, "Auger Strike", "Jugulus Barbs"))
+    res = WarframeDamageEngine().compute_metrics(motovore, mod_objs=panel_mods(ix, "Auger Strike", "Jugulus Barbs"))
     types = res["elements"]["types"]
     assert types["puncture"] == pytest.approx(1133.2, abs=0.5)
     assert types["impact"] == pytest.approx(83.3, abs=0.1)
@@ -46,19 +55,20 @@ def test_impact_wheel_adds_attack_speed_when_the_panel_has_none(ix, motovore):
 
 
 def test_trait_is_applied_once(ix, motovore):
-    once = apply_innate_traits(motovore, mods(ix, "Auger Strike"))
+    once = apply_innate_traits(motovore, panel_mods(ix, "Auger Strike"))
     twice = apply_innate_traits(motovore, once)
     assert twice is once
     assert once[0]["puncture"] == pytest.approx(7.2)
     # Full stack calls compute_metrics with mods it already prepared.
-    full = WarframeDamageEngine().compute_full_stack(motovore, mod_objs=mods(ix, "Auger Strike", "Jugulus Barbs"))
+    full = WarframeDamageEngine().compute_full_stack(motovore, mod_objs=panel_mods(ix, "Auger Strike", "Jugulus Barbs"))
     assert full["final_dmg"] == pytest.approx(1413.5 - 113.6, abs=0.5)
 
 
 def test_other_weapons_are_unchanged(ix):
     hammer = ix.weapons_index["fragor"]
-    prepared = apply_innate_traits(hammer, mods(ix, "Auger Strike"))
-    assert prepared[0]["puncture"] == pytest.approx(1.2)
+    auger = mods(ix, "Auger Strike")
+    prepared = apply_innate_traits(hammer, auger)
+    assert prepared[0]["puncture"] == pytest.approx(auger[0]["puncture"])
     assert not any(m.get("name") == INNATE_MOD for m in prepared)
     assert WarframeDamageEngine().compute_metrics(hammer, mod_objs=prepared)["innate"] == []
 
@@ -142,7 +152,7 @@ def test_other_messages_are_not_bonus_answers(text):
 def test_motovore_panel_total_with_its_magnetic_bonus(ix, motovore):
     # The same panel's magnetic row: 113.6 = 250 x 45.44% bonus. With it the whole total matches.
     left = {"valence_magnetic": 113.6 / 250}
-    res = WarframeDamageEngine().compute_metrics(motovore, left_stats=left, mod_objs=mods(ix, "Auger Strike", "Jugulus Barbs"))
+    res = WarframeDamageEngine().compute_metrics(motovore, left_stats=left, mod_objs=panel_mods(ix, "Auger Strike", "Jugulus Barbs"))
     assert res["final_dmg"] == pytest.approx(1413.5, abs=0.5)
     assert res["elements"]["types"]["magnetic"] == pytest.approx(113.6, abs=0.2)
     assert any("자성 45.44%" in line for line in res["innate"])

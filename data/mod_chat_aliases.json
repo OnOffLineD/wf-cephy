@@ -77,6 +77,10 @@
     "새크리피셜": ["Sacrificial Steel"],
     "글바": ["Gladiator Vice"],
     "리벤": ["Riven Mod"],
-    "리벤모드": ["Riven Mod"]
+    "리벤모드": ["Riven Mod"],
+    "센세이트": ["Sensate Rounds", "Sensate Shell", "Sensate Shot", "Sensate Strike", "Sensate Barrel", "Sensate Edge"],
+    "센세": ["Sensate Rounds", "Sensate Shell", "Sensate Shot", "Sensate Strike", "Sensate Barrel", "Sensate Edge"],
+    "타우모드": ["Sensate Rounds", "Sensate Shell", "Sensate Shot", "Sensate Strike", "Sensate Barrel", "Sensate Edge"],
+    "코스틱": ["Caustic Induction", "Caustic Ruinate", "Caustic Fortuity", "Caustic Span", "Caustic Barillet", "Caustic Severity"]
   }
 }

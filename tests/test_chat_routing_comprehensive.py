@@ -1,5 +1,5 @@
 import pytest
-from scripts.llm_orchestrator import LLMOrchestrator
+from scripts.llm_orchestrator import GUIDE_KEYWORDS, LLMOrchestrator
 
 @pytest.fixture(scope="module")
 def orchestrator():
@@ -69,6 +69,17 @@ def _intent(orc, query):
 @pytest.mark.parametrize("query", ["코퍼스 함선 미션 어떻게 깨?", "그리니어 함선 보스 약점 알려줘", "옥타비아 세팅 추천해줘"])
 def test_game_questions_with_app_meta_words_are_guide(orchestrator, offline, query):
     assert _intent(orchestrator, query) == "GUIDE"
+
+
+@pytest.mark.parametrize("query", ["바인드 매로 렌드가 뭐야?", "센세이트 모드 어디서 나와?", "브리스코 어떻게 얻어?",
+                                   "타우 퀘스트 선행 조건 알려줘", "킨바운드 모드 뭐야", "ips 모드 얼마나 바뀌었어?"])
+def test_update_45_tau_questions_are_guide(orchestrator, offline, query):
+    assert _intent(orchestrator, query) == "GUIDE"
+
+
+@pytest.mark.parametrize("text", ["요즘 트렌드 어때", "any tips?"])
+def test_tau_keywords_do_not_fire_inside_other_words(text):
+    assert not any(kw in text for kw in GUIDE_KEYWORDS)
 
 
 @pytest.mark.parametrize("query", ["함선 특이사항 있어?", "너 대화가 자꾸 똑같네", "옥타비아 자장가 틀어줘"])

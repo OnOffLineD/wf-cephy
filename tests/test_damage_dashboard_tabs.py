@@ -442,7 +442,8 @@ def test_pipeline_preserves_valence_and_innate_traits_when_test_active():
     assert kh_on["status"]["value"] == pytest.approx(kh_test["metrics"]["burst_dps"], rel=1e-4)
 
     cm = idx.fuzzy_match_weapon("Coda Motovore")
-    cm_mods = [dict(idx.mods_index[n]) for n in ("buzz kill", "pressure point")]
+    # Buzz Kill at its pre-Update 45 +120% Slash (now +180%), so the badges below stay fixed.
+    cm_mods = [dict(idx.mods_index["buzz kill"], slash=1.2), dict(idx.mods_index["pressure point"])]
     cm_metrics = eng.compute_metrics(cm, mod_objs=cm_mods)
     cm_off = {s["key"]: s for s in build_pipeline_steps(cm, cm_mods, cm_metrics)["steps"]}
     cm_test = compute_numeric_test(cm, cm_mods, cm_metrics, combo_mult=12, status_types=3)

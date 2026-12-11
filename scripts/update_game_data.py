@@ -3,6 +3,7 @@
 Sources:
 - Official Public Export: Korean and English names, descriptions and stats.
 - WFCD warframe-items (MIT): the same export plus the per-attack data the damage engine needs.
+  It lags game updates, so official_fill corrects its mod values and adds what it lacks from the export.
 - drops.warframestat.us: a JSON copy of the official drop table at warframe.com/droptables.
 
 The wiki is not a source here: its terms forbid automated access without permission.
@@ -23,6 +24,7 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 from scripts.game_catalog import build_catalog
+from scripts.official_fill import fill_from_official
 from scripts.path_config import get_path, get_user_data_path, live_game_data_dir, write_json_atomic
 
 OFFICIAL_INDEX = 'https://origin.warframe.com/PublicExport/index_{lang}.txt.lzma'
@@ -238,6 +240,7 @@ class GameDataUpdater:
         self._validate_exports(exports_en)
 
         engine = {name: self._fetch_engine_file(name) for name in ENGINE_FILES}
+        filled = fill_from_official(engine, exports_en)
         drops = self._fetch_drops()
         catalog = build_catalog(exports_ko, exports_en)
         versions = {'official': index_ko, 'drops': json.loads(self.fetch(DROP_TABLE_INFO)).get('hash', '')}
@@ -257,6 +260,7 @@ class GameDataUpdater:
             'official_mismatches': self._official_mismatches(engine, exports_ko['ExportWeapons']['ExportWeapons']),
             'official_only': sum(1 for w in exports_ko['ExportWeapons']['ExportWeapons'] if w.get('uniqueName') not in known_ids),
             'catalog_entries': len(catalog),
+            'official_fill': filled,
         }
 
 
@@ -273,6 +277,10 @@ def format_report(report: Dict[str, Any]) -> str:
     ]
     if report['official_mismatches']:
         lines.append(f"• ⚠️ 공식 수치와 다른 무기(계산용 데이터 반영 지연 가능): {names(report['official_mismatches'])}")
+    fill = report.get('official_fill') or {}
+    counts = [(label, len(fill.get(key, []))) for key, label in (('revalued_mods', '모드 수치'), ('added_mods', '새 모드'), ('added_weapons', '새 무기'), ('added_warframes', '새 워프레임'))]
+    if any(count for _, count in counts):
+        lines.append("• 계산용 데이터에 아직 없는 내용을 공식 데이터로 채움: " + ", ".join(f"{label} {count}개" for label, count in counts if count))
     return "\n".join(lines)
 
 

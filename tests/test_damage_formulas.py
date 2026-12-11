@@ -93,7 +93,7 @@ def test_mod_buckets(idx):
     assert serration['damage'] == 1.65
 
     sawtooth_clip = _mod(idx,'Sawtooth Clip')
-    assert sawtooth_clip['slash'] == 0.9
+    assert sawtooth_clip['slash'] == 1.5  # +90% -> +150% in Update 45
 
     primed_smite = _mod(idx, 'Primed Smite Grineer')
     assert primed_smite['faction']['grineer'] == pytest.approx(0.55)

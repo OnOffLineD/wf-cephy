@@ -20,7 +20,8 @@ from scripts.damage_formulas import (
 )
 from scripts.innate_traits import apply_innate_traits, describe as describe_innate
 
-_ALL_ELEMENTS = ('heat', 'cold', 'electric', 'toxin', 'blast', 'radiation', 'gas', 'magnetic', 'viral', 'corrosive')
+# Tau (Sensate mods, Update 45) is modded like an element but pairs with none: combine_elements keeps it apart.
+_ALL_ELEMENTS = ('heat', 'cold', 'electric', 'toxin', 'blast', 'radiation', 'gas', 'magnetic', 'viral', 'corrosive', 'tau')
 _PHYS = ('impact', 'puncture', 'slash')
 _EPS = 1e-6
 

@@ -821,12 +821,14 @@ class ScreenModAnalyzer:
     ELEMENT_KR = {
         'heat': '화염', 'cold': '냉기', 'electric': '전기', 'toxin': '독성',
         'blast': '폭발', 'radiation': '방사능', 'gas': '가스', 'magnetic': '자성',
-        'viral': '바이러스', 'corrosive': '부식', 'impact': '충격', 'puncture': '관통', 'slash': '베기'
+        'viral': '바이러스', 'corrosive': '부식', 'impact': '충격', 'puncture': '관통', 'slash': '베기',
+        'void': '보이드', 'tau': '타우'
     }
     ELEMENT_COLORS = {
         'heat': '#f97316', 'cold': '#38bdf8', 'electric': '#a78bfa', 'toxin': '#22c55e',
         'blast': '#f59e0b', 'radiation': '#facc15', 'gas': '#84cc16', 'magnetic': '#818cf8',
-        'viral': '#f472b6', 'corrosive': '#a3e635', 'impact': '#94a3b8', 'puncture': '#cbd5e1', 'slash': '#f87171'
+        'viral': '#f472b6', 'corrosive': '#a3e635', 'impact': '#94a3b8', 'puncture': '#cbd5e1', 'slash': '#f87171',
+        'void': '#e2e8f0', 'tau': '#fcd34d'
     }
     CATEGORY_COLORS = {'Primary': '#fbbf24', 'Secondary': '#60a5fa', 'Melee': '#f87171', 'Warframe': '#a78bfa'}
 

@@ -10,6 +10,10 @@ def idx():
 # Constant tolerance
 TOL = 0.015
 
+# The panels were read before Update 45 raised IPS mods (Rupture +90% -> +150% Impact).
+# Those cases keep the value the panel was read with.
+PANEL_MOD_VALUES = {'Rupture': {'impact': 0.9}}
+
 # Test cases
 CASES = [
     ('Arca Titron', ['Crushing Ruin', 'Galvanized Reflex', 'Primed Pressure Point', 'Blood Rush', 'Galvanized Steel', 'Shocking Touch', 'Galvanized Elementalist', 'Organ Shatter', 'Seismic Wave'], dict(final_dmg=1812.6, final_cc=0.504, final_cd=3.8)),
@@ -24,7 +28,7 @@ CASES = [
 @pytest.mark.parametrize("weapon, mods, expected", CASES, ids=[case[0] for case in CASES])
 def test_matches_game_panel(idx, weapon, mods, expected):
     w = idx.fuzzy_match_weapon(weapon)
-    mod_objs = [idx.mods_index[n.lower()] for n in mods]
+    mod_objs = [dict(idx.mods_index[n.lower()], **PANEL_MOD_VALUES.get(n, {})) for n in mods]
     r = WarframeDamageEngine().compute_metrics(w, mod_objs=mod_objs)
     for key, value in expected.items():
         assert r[key] == pytest.approx(value, rel=TOL), key
